@@ -19,7 +19,7 @@ import org.slf4j.LoggerFactory;
 )
 public class App implements Runnable {
     private static final Logger log = LoggerFactory.getLogger(App.class);
-    private static final ExecutorService exec = Executors.newFixedThreadPool(15);
+    private static final ExecutorService exec = Executors.newCachedThreadPool();
 
     @Option(names = {"--no-tcp"}, description = "Disable TCP honeypot")
     private boolean disableTcp;
@@ -30,11 +30,11 @@ public class App implements Runnable {
     @Option(names = {"--ssh-port"}, description = "SSH honeypot port", defaultValue = "${env:SSH_PORT:-2222}")
     private int sshPort;
 
-    @Option(names = {"--tcp-port"}, description = "TCP honeypot port", defaultValue = "5000")
-    private int tcpPort;
+    @Option(names = {"--tcp-ports"}, description = "Comma-separated TCP ports", defaultValue = "${env:TCP_PORTS:-5000}")
+    private String tcpPorts;
 
-    @Option(names = {"--udp-port"}, description = "UDP honeypot port", defaultValue = "4000")
-    private int udpPort;
+    @Option(names = {"--udp-ports"}, description = "Comma-separated UDP ports", defaultValue = "${env:UDP_PORTS:-4000}")
+    private String udpPorts;
     
     @Option(names = {"--telnet-port"}, description = "Telnet honeypot port", defaultValue = "${env:TELNET_PORT:-2323}")
     private int telnetPort;
@@ -62,11 +62,27 @@ public class App implements Runnable {
         telnet.start(telnetPort);
 
         if (!disableUdp) {
-            exec.submit(() -> runUDP(udpPort, dbLogger));
+            String[] ports = udpPorts.split(",");
+            for (String portStr : ports) {
+                try {
+                    int port = Integer.parseInt(portStr.trim());
+                    exec.submit(() -> runUDP(port, dbLogger));
+                } catch (NumberFormatException e) {
+                    log.error("Invalid UDP port: {}", portStr);
+                }
+            }
         }
 
         if (!disableTcp) {
-            exec.submit(() -> runTCP(tcpPort, dbLogger));
+            String[] ports = tcpPorts.split(",");
+            for (String portStr : ports) {
+                try {
+                    int port = Integer.parseInt(portStr.trim());
+                    exec.submit(() -> runTCP(port, dbLogger));
+                } catch (NumberFormatException e) {
+                    log.error("Invalid TCP port: {}", portStr);
+                }
+            }
         }
 
         try {
