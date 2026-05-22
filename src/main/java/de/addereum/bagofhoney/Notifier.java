@@ -91,7 +91,10 @@ public class Notifier {
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
 
-            httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() >= 400) {
+                log.error("Discord Webhook failed (HTTP {}): {}", response.statusCode(), response.body());
+            }
         } catch (Exception e) {
             log.error("Failed to send webhook notification: {}", e.getMessage());
         }
