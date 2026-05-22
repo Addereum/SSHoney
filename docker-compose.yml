@@ -44,7 +44,7 @@ services:
       - "5000:5000/tcp"
       - "4000:4000/udp"
     volumes:
-      - ./data/hostkey.ser:/data/hostkey.ser:rw
+      - ./data:/data:rw
     read_only: true           # Container-Filesystem read-only
     tmpfs:
       - /tmp                  # temp write
