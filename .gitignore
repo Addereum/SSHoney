@@ -14,3 +14,8 @@ data/hostkey.ser
 # OS
 .DS_Store
 Thumbs.db
+
+# GeoIP Databases & Configs
+*.mmdb
+GeoIP.conf
+*.csv

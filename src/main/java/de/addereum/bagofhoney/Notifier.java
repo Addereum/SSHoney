@@ -1,8 +1,5 @@
 package de.addereum.bagofhoney;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -16,6 +13,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 public class Notifier {
     private static final Logger log = LoggerFactory.getLogger(Notifier.class);
     private final String webhookUrl;
@@ -28,20 +28,35 @@ public class Notifier {
     public Notifier() {
         this.webhookUrl = System.getenv("HONEY_WEBHOOK_URL");
         this.enabled = "true".equalsIgnoreCase(System.getenv("HONEY_WEBHOOK_ENABLE")) && webhookUrl != null && !webhookUrl.isEmpty();
-        
+
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
-                
+
         this.scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "Notifier-Batcher");
             t.setDaemon(true);
             return t;
         });
-        
+
         if (enabled) {
-            log.info("Webhook notifications enabled, batching every 3 minutes.");
-            scheduler.scheduleAtFixedRate(this::flush, 3, 3, TimeUnit.MINUTES);
+            // Holt die Minuten aus der ENV, Standard ist 15
+            long batchMinutes = 15;
+            String envMinutes = System.getenv("HONEY_WEBHOOK_BATCH_MINUTES");
+            if (envMinutes != null && !envMinutes.isEmpty()) {
+                try {
+                    batchMinutes = Long.parseLong(envMinutes);
+                    if (batchMinutes <= 0) {
+                        log.warn("HONEY_WEBHOOK_BATCH_MINUTES must be greater than 0. Falling back to 15 minutes.");
+                        batchMinutes = 15;
+                    }
+                } catch (NumberFormatException e) {
+                    log.warn("Invalid value for HONEY_WEBHOOK_BATCH_MINUTES: '{}'. Falling back to 15 minutes.", envMinutes);
+                }
+            }
+
+            log.info("Webhook notifications enabled, batching every {} minutes.", batchMinutes);
+            scheduler.scheduleAtFixedRate(this::flush, batchMinutes, batchMinutes, TimeUnit.MINUTES);
         }
     }
 
@@ -71,17 +86,13 @@ public class Notifier {
         }
 
         try {
-            StringBuilder content = new StringBuilder("🍯 **BagOfHoney Alerts**\\n");
+            StringBuilder content = new StringBuilder("🍯 **BagOfHoney Alerts**\n");
             for (String alert : toSend) {
-                content.append("- ").append(alert).append("\\n");
+                content.append("- ").append(alert).append("\n");
             }
 
-            // Proper JSON escaping for Discord
-            String escapedContent = content.toString()
-                .replace("\\\\", "\\\\\\\\")
-                .replace("\"", "\\\\\"")
-                .replace("\r", "");
-                
+            // Sicher maskieren statt manueller String-Verkettung
+            String escapedContent = escapeJson(content.toString());
             String json = "{\"content\": \"" + escapedContent + "\"}";
 
             HttpRequest request = HttpRequest.newBuilder()
@@ -98,6 +109,35 @@ public class Notifier {
         } catch (Exception e) {
             log.error("Failed to send webhook notification: {}", e.getMessage());
         }
+    }
+
+    // Robuster JSON-Escaper nach RFC-8259 Standard
+    private String escapeJson(String input) {
+        if (input == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < input.length(); i++) {
+            char ch = input.charAt(i);
+            switch (ch) {
+                case '"':  sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    // Kontrollzeichen maskieren
+                    if (ch <= '\u001F' || (ch >= '\u007F' && ch <= '\u009F') || (ch >= '\u2000' && ch <= '\u20FF')) {
+                        String ss = Integer.toHexString(ch);
+                        sb.append("\\u");
+                        sb.append("0".repeat(4 - ss.length()));
+                        sb.append(ss.toUpperCase());
+                    } else {
+                        sb.append(ch);
+                    }
+            }
+        }
+        return sb.toString();
     }
 
     public void stop() {
