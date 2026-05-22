@@ -1,7 +1,5 @@
 package de.addereum.bagofhoney;
 
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.apache.sshd.server.SshServer;
 import org.apache.sshd.server.channel.ChannelSession;
 import org.apache.sshd.server.command.Command;
@@ -19,25 +17,19 @@ import org.apache.sshd.server.auth.keyboard.InteractiveChallenge;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.concurrent.*;
 
 public class SSHHoney {
     private static final Logger log = LoggerFactory.getLogger(SSHHoney.class);
-    private final HikariDataSource ds;
+    private final DBLogger dbLogger;
+    private final MalwareFetcher malwareFetcher;
     private final ExecutorService executor;
 
-    public SSHHoney(String jdbcUrl, String dbUser, String dbPass) {
-        HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(jdbcUrl);
-        cfg.setUsername(dbUser);
-        cfg.setPassword(dbPass);
-        cfg.setMaximumPoolSize(5);
-        this.ds = new HikariDataSource(cfg);
-
+    public SSHHoney(DBLogger dbLogger, MalwareFetcher malwareFetcher) {
+        this.dbLogger = dbLogger;
+        this.malwareFetcher = malwareFetcher;
         this.executor = Executors.newFixedThreadPool(20, r -> {
             Thread t = new Thread(r);
             t.setDaemon(true);
@@ -53,10 +45,9 @@ public class SSHHoney {
         sshd.getProperties().put("idle-timeout", String.valueOf(TimeUnit.MINUTES.toMillis(2)));
         sshd.getProperties().put("auth-timeout", String.valueOf(TimeUnit.MINUTES.toMillis(1)));
 
-        // Because using real authentication logic in a honeypot would be too productive, right?
         sshd.setPasswordAuthenticator((username, password, session) -> {
             logAuthAttempt(session, username, password);
-            return true; // LOL sure, everyone's welcome! Here's the red carpet, please hack me.
+            return true;
         });
 
         sshd.setKeyboardInteractiveAuthenticator(new KeyboardInteractiveAuthenticator() {
@@ -77,8 +68,8 @@ public class SSHHoney {
             }
         });
 
-        sshd.setCommandFactory((channel, command) -> new FakeExecCommand(command, executor));
-        sshd.setShellFactory(channel -> new FakeShellCommand(executor));
+        sshd.setCommandFactory((channel, command) -> new FakeExecCommand(command, executor, dbLogger, malwareFetcher, channel.getSession()));
+        sshd.setShellFactory(channel -> new FakeShellCommand(executor, dbLogger, malwareFetcher, channel.getSession()));
 
         sshd.start();
         log.info("SSHHoney mock running on port {}", port);
@@ -93,44 +84,23 @@ public class SSHHoney {
                 : -1;
         String banner = session.getClientVersion();
 
-        String u = truncate(username, 64);
-        String p = truncate(password, 128);
-        String b = truncate(banner, 200);
-        // Oh great, we're logging attacker creds like a digital packrat.
-        // Because if you're gonna trap criminals, might as well keep a full scrapbook of their stupidity.
-        String fullText = String.format("USER='%s' PASS='%s' BANNER='%s'", username, password, banner);
-
-        log.info("SSH auth attempt from {}:{} user='{}' pass='{}' banner='{}' at {}",
-                client, clientPort, u, p, b, ZonedDateTime.now());
-
-        try (Connection c = ds.getConnection();
-             PreparedStatement ps = c.prepareStatement(
-                     "INSERT INTO auth_attempts(src_ip, src_port, username, password, client_banner, fulltext, ts) VALUES (?::inet,?,?,?,?,?,now())")) {
-            ps.setString(1, client);
-            ps.setInt(2, clientPort);
-            ps.setString(3, u);
-            ps.setString(4, p);
-            ps.setString(5, b);
-            ps.setString(6, fullText);
-            ps.executeUpdate();
-        } catch (Exception e) {
-            log.debug("DB insert failed: {}", e.toString());
-        }
-    }
-
-    private static String truncate(String s, int maxLen) {
-        if (s == null) return "";
-        return s.length() > maxLen ? s.substring(0, maxLen) + "..." : s;
+        dbLogger.logAuthAttempt("SSH", client, clientPort, username, password, banner);
     }
 
     private static class FakeShellCommand implements Command, CommandLifecycle {
         private final ExecutorService exec;
+        private final DBLogger dbLogger;
+        private final MalwareFetcher malwareFetcher;
+        private final ServerSession session;
         private InputStream in;
         private OutputStream out;
         private ExitCallback cb;
 
-        public FakeShellCommand(ExecutorService exec) {
+        public FakeShellCommand(ExecutorService exec, DBLogger dbLogger, MalwareFetcher malwareFetcher, ServerSession session) {
             this.exec = exec;
+            this.dbLogger = dbLogger;
+            this.malwareFetcher = malwareFetcher;
+            this.session = session;
         }
 
         @Override public void setInputStream(InputStream in) { this.in = in; }
@@ -142,7 +112,6 @@ public class SSHHoney {
         public void start(ChannelSession ch, Environment env) {
             exec.submit(() -> {
                 try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), true)) {
-                    // Fake shell implementation: just enough to confuse a script kiddie
                     pw.print("Welcome to Ubuntu 20.04.4 LTS (Focal Fossa)\r\n");
                     pw.print("Last login: " + ZonedDateTime.now().minusMinutes(3) + "\r\n");
                     pw.print("root@k8s-worker-5:~# ");
@@ -152,11 +121,11 @@ public class SSHHoney {
                     int historyIndex = 0;
                     int c;
                     while ((c = in.read()) != -1) {
-                        if (c == 27) { // ESC sequence (e.g. arrow keys)
+                        if (c == 27) { 
                             int next1 = in.read();
                             if (next1 == '[') {
                                 int next2 = in.read();
-                                if (next2 == 'A') { // Up arrow
+                                if (next2 == 'A') { 
                                     if (historyIndex > 0) {
                                         historyIndex--;
                                         String histCmd = history.get(historyIndex);
@@ -165,7 +134,7 @@ public class SSHHoney {
                                         sb.setLength(0);
                                         sb.append(histCmd);
                                     }
-                                } else if (next2 == 'B') { // Down arrow
+                                } else if (next2 == 'B') { 
                                     if (historyIndex < history.size() - 1) {
                                         historyIndex++;
                                         String histCmd = history.get(historyIndex);
@@ -179,7 +148,7 @@ public class SSHHoney {
                                         pw.flush();
                                         sb.setLength(0);
                                     }
-                                } // (ignore left/right for simplicity)
+                                } 
                             }
                             continue;
                         }
@@ -195,18 +164,36 @@ public class SSHHoney {
                                 historyIndex = history.size();
                             }
 
-                            log.info("[SSH SHELL] cmd='{}'", line);
-                            if (line.trim().equalsIgnoreCase("exit") || line.trim().equalsIgnoreCase("logout")) {
+                            String client = session.getClientAddress() instanceof InetSocketAddress
+                                    ? ((InetSocketAddress) session.getClientAddress()).getAddress().getHostAddress()
+                                    : String.valueOf(session.getClientAddress());
+                            int clientPort = session.getClientAddress() instanceof InetSocketAddress
+                                    ? ((InetSocketAddress) session.getClientAddress()).getPort()
+                                    : -1;
+                            
+                            String cmdLine = line.trim();
+                            if (!cmdLine.isEmpty()) {
+                                dbLogger.logSshCommand("SSH", client, clientPort, cmdLine);
+                                
+                                if (cmdLine.startsWith("wget ") || cmdLine.startsWith("curl ")) {
+                                    String url = extractUrl(cmdLine);
+                                    if (url != null) {
+                                        malwareFetcher.fetchAsync(url, client);
+                                    }
+                                }
+                            }
+
+                            if (cmdLine.equalsIgnoreCase("exit") || cmdLine.equalsIgnoreCase("logout")) {
                                 pw.print("logout\r\n");
                                 break;
                             }
 
-                            if (line.trim().equals("history")) {
+                            if (cmdLine.equals("history")) {
                                 for (int i = 0; i < history.size(); i++) {
                                     pw.print(String.format(" %4d  %s\r\n", i + 1, history.get(i)));
                                 }
                             } else {
-                                writeFakeResponse(pw, line);
+                                writeFakeResponse(pw, cmdLine);
                             }
 
                             pw.print("root@k8s-worker-5:~# ");
@@ -238,18 +225,25 @@ public class SSHHoney {
                 }
             });
         }
-
-        // You know it’s serious when you have a method called `destroy()` that does absolutely f*** all.
         @Override public void destroy(ChannelSession ch) { }
     }
 
     private static class FakeExecCommand implements Command, CommandLifecycle {
         private final String cmd;
         private final ExecutorService exec;
+        private final DBLogger dbLogger;
+        private final MalwareFetcher malwareFetcher;
+        private final ServerSession session;
         private OutputStream out;
         private ExitCallback cb;
 
-        FakeExecCommand(String cmd, ExecutorService exec) { this.cmd = cmd; this.exec = exec; }
+        FakeExecCommand(String cmd, ExecutorService exec, DBLogger dbLogger, MalwareFetcher malwareFetcher, ServerSession session) { 
+            this.cmd = cmd; 
+            this.exec = exec; 
+            this.dbLogger = dbLogger;
+            this.malwareFetcher = malwareFetcher;
+            this.session = session;
+        }
 
         @Override public void setInputStream(InputStream in) { }
         @Override public void setOutputStream(OutputStream out) { this.out = out; }
@@ -260,14 +254,38 @@ public class SSHHoney {
         public void start(ChannelSession ch, Environment env) {
             exec.submit(() -> {
                 try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), true)) {
-                    log.info("[SSH EXEC] cmd='{}'", cmd);
+                    String client = session.getClientAddress() instanceof InetSocketAddress
+                            ? ((InetSocketAddress) session.getClientAddress()).getAddress().getHostAddress()
+                            : String.valueOf(session.getClientAddress());
+                    int clientPort = session.getClientAddress() instanceof InetSocketAddress
+                            ? ((InetSocketAddress) session.getClientAddress()).getPort()
+                            : -1;
+                    
+                    dbLogger.logSshCommand("SSH", client, clientPort, cmd);
+                    
+                    if (cmd.startsWith("wget ") || cmd.startsWith("curl ")) {
+                        String url = extractUrl(cmd);
+                        if (url != null) {
+                            malwareFetcher.fetchAsync(url, client);
+                        }
+                    }
+                    
                     writeFakeResponse(pw, cmd);
                 } catch (Exception ignored) { }
                 finally { if (cb != null) cb.onExit(127); }
             });
         }
-
         @Override public void destroy(ChannelSession ch) { }
+    }
+
+    private static String extractUrl(String cmd) {
+        String[] parts = cmd.split("\\s+");
+        for (String p : parts) {
+            if (p.startsWith("http://") || p.startsWith("https://")) {
+                return p.replace("'", "").replace("\"", "");
+            }
+        }
+        return null;
     }
 
     private static void writeFakeResponse(PrintWriter pw, String line) {
@@ -279,13 +297,11 @@ public class SSHHoney {
         else if (tLine.equals("uname -a") || tLine.equals("uname")) pw.print("Linux k8s-worker-5 5.4.0-104-generic #118-Ubuntu SMP Wed Mar 2 19:02:41 UTC 2022 x86_64 x86_64 x86_64 GNU/Linux\r\n");
         else if (tLine.startsWith("ls")) pw.print("snap  scripts  README.txt\r\n");
         else if (tLine.startsWith("echo ")) pw.print(tLine.substring(5) + "\r\n");
+        else if (tLine.startsWith("wget ") || tLine.startsWith("curl ")) pw.print("Resolving host... connected.\r\nHTTP request sent, awaiting response... 200 OK\r\nSaving to: 'downloaded_file'\r\n100%[======================================>] 1,024  --.-K/s   in 0s\r\n");
         else pw.print("bash: " + tLine.split(" ")[0] + ": command not found\r\n");
     }
 
     public void stop() {
-        try {
-            if (ds != null) ds.close();
-        } catch (Exception ignored) { }
         try {
             executor.shutdownNow();
         } catch (Exception ignored) { }
@@ -296,7 +312,9 @@ public class SSHHoney {
         String user = System.getenv().getOrDefault("HONEY_DB_USER", "honey");
         String pass = System.getenv().getOrDefault("HONEY_DB_PASS", "honey");
         int port = Integer.parseInt(System.getenv().getOrDefault("SSH_PORT", "2222"));
-        SSHHoney s = new SSHHoney(jdbc, user, pass);
+        DBLogger dbLogger = new DBLogger(jdbc, user, pass);
+        MalwareFetcher mf = new MalwareFetcher(dbLogger);
+        SSHHoney s = new SSHHoney(dbLogger, mf);
         s.start(port);
         Thread.currentThread().join();
     }

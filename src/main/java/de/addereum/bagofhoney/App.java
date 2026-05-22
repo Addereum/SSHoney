@@ -19,7 +19,7 @@ import org.slf4j.LoggerFactory;
 )
 public class App implements Runnable {
     private static final Logger log = LoggerFactory.getLogger(App.class);
-    private static final ExecutorService exec = Executors.newFixedThreadPool(10);
+    private static final ExecutorService exec = Executors.newFixedThreadPool(15);
 
     @Option(names = {"--no-tcp"}, description = "Disable TCP honeypot")
     private boolean disableTcp;
@@ -35,6 +35,9 @@ public class App implements Runnable {
 
     @Option(names = {"--udp-port"}, description = "UDP honeypot port", defaultValue = "4000")
     private int udpPort;
+    
+    @Option(names = {"--telnet-port"}, description = "Telnet honeypot port", defaultValue = "${env:TELNET_PORT:-2323}")
+    private int telnetPort;
 
     public static void main(String[] args) {
         int exitCode = new CommandLine(new App()).execute(args);
@@ -45,14 +48,25 @@ public class App implements Runnable {
     public void run() {
         System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "debug");
 
-        exec.submit(() -> runSSH(sshPort));
+        DBLogger dbLogger = new DBLogger(
+                System.getenv().getOrDefault("HONEY_JDBC", "jdbc:postgresql://db:5432/honey"),
+                System.getenv().getOrDefault("HONEY_DB_USER", "honey"),
+                System.getenv().getOrDefault("HONEY_DB_PASS", "honey")
+        );
+        
+        MalwareFetcher malwareFetcher = new MalwareFetcher(dbLogger);
+
+        exec.submit(() -> runSSH(sshPort, dbLogger, malwareFetcher));
+        
+        TelnetHoney telnet = new TelnetHoney(dbLogger, malwareFetcher);
+        telnet.start(telnetPort);
 
         if (!disableUdp) {
-            exec.submit(() -> runUDP(udpPort));
+            exec.submit(() -> runUDP(udpPort, dbLogger));
         }
 
         if (!disableTcp) {
-            exec.submit(() -> runTCP(tcpPort));
+            exec.submit(() -> runTCP(tcpPort, dbLogger));
         }
 
         try {
@@ -60,13 +74,9 @@ public class App implements Runnable {
         } catch (InterruptedException ignored) {}
     }
 
-    private static void runSSH(int sshPort) {
+    private static void runSSH(int sshPort, DBLogger dbLogger, MalwareFetcher malwareFetcher) {
         try {
-            SSHHoney ssh = new SSHHoney(
-                    System.getenv().getOrDefault("HONEY_JDBC", "jdbc:postgresql://db:5432/honey"),
-                    System.getenv().getOrDefault("HONEY_DB_USER", "honey"),
-                    System.getenv().getOrDefault("HONEY_DB_PASS", "honey")
-            );
+            SSHHoney ssh = new SSHHoney(dbLogger, malwareFetcher);
             log.info("Starting SSH honeypot on port {}", sshPort);
             ssh.start(sshPort);
         } catch (Exception e) {
@@ -74,16 +84,18 @@ public class App implements Runnable {
         }
     }
 
-    private static void runUDP(int udpPort) {
+    private static void runUDP(int udpPort, DBLogger dbLogger) {
         try (DatagramSocket ds = new DatagramSocket(udpPort)) {
             log.info("UDP honeypot listening on {}", udpPort);
             byte[] buf = new byte[4096];
             while (true) {
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
                 ds.receive(p);
-                String s = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
-                log.info("[UDP] {} {}:{} -> {} bytes: {}",
-                        ZonedDateTime.now(), p.getAddress(), p.getPort(), p.getLength(), truncate(s, 200));
+                
+                byte[] payload = new byte[p.getLength()];
+                System.arraycopy(p.getData(), 0, payload, 0, p.getLength());
+                dbLogger.logUdpPayload(p.getAddress().getHostAddress(), p.getPort(), udpPort, payload);
+                
                 byte[] reply = ("OK " + System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8);
                 ds.send(new DatagramPacket(reply, reply.length, p.getAddress(), p.getPort()));
             }
@@ -92,28 +104,32 @@ public class App implements Runnable {
         }
     }
 
-    private static void runTCP(int tcpPort) {
+    private static void runTCP(int tcpPort, DBLogger dbLogger) {
         try (ServerSocket ss = new ServerSocket(tcpPort)) {
             log.info("TCP honeypot listening on {}", tcpPort);
             while (true) {
                 Socket s = ss.accept();
-                exec.submit(() -> handleTCP(s));
+                exec.submit(() -> handleTCP(s, dbLogger));
             }
         } catch (Exception e) {
             log.error("TCP listener error", e);
         }
     }
 
-    private static void handleTCP(Socket s) {
+    private static void handleTCP(Socket s, DBLogger dbLogger) {
         try (s) {
             s.setSoTimeout(2000);
             InetAddress addr = s.getInetAddress();
             int port = s.getPort();
             byte[] buf = new byte[4096];
             int read = s.getInputStream().read(buf);
-            String payload = read > 0 ? new String(buf, 0, read, StandardCharsets.UTF_8) : "";
-            log.info("[TCP] {} {}:{} -> {} bytes: {}",
-                    ZonedDateTime.now(), addr, port, read, truncate(payload, 200));
+            
+            if (read > 0) {
+                byte[] payload = new byte[read];
+                System.arraycopy(buf, 0, payload, 0, read);
+                dbLogger.logTcpPayload(addr.getHostAddress(), port, s.getLocalPort(), payload);
+            }
+            
             s.getOutputStream().write("HELLO\n".getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             log.debug("TCP connection error: {}", e.toString());

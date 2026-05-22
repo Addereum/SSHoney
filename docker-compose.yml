@@ -34,9 +34,13 @@ services:
       HONEY_DB_USER: honey
       HONEY_DB_PASS: honey
       SSH_PORT: "2222"
+      TELNET_PORT: "2323"
+      HONEY_WEBHOOK_ENABLE: "false" # Ändere dies auf "true", um Alerts zu aktivieren
+      HONEY_WEBHOOK_URL: "https://discord.com/api/webhooks/"
       BAGOFHONEY_HOSTKEY: /data/hostkey.ser
     ports:
       - "2222:2222/tcp"
+      - "2323:2323/tcp"
       - "5000:5000/tcp"
       - "4000:4000/udp"
     volumes:
