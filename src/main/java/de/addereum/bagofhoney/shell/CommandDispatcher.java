@@ -173,8 +173,10 @@ public class CommandDispatcher {
             } else if (Files.isDirectory(target)) {
                 sb.append("cat: ").append(args[i]).append(": Is a directory\r\n");
             } else {
-                sb.append(Files.readString(target));
-                if (!sb.toString().endsWith("\n")) sb.append("\r\n");
+                String content = Files.readString(target);
+                content = content.replace("\r\n", "\n").replace("\n", "\r\n");
+                sb.append(content);
+                if (!content.endsWith("\r\n")) sb.append("\r\n");
             }
         }
         return sb.toString();
