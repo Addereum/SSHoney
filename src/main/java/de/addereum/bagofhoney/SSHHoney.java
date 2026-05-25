@@ -237,6 +237,8 @@ public class SSHHoney {
                             } else {
                                 redrawLine(pw, shellCtx, sb, cursorPos);
                             }
+                        } else if (c == 9 || c == '\t') {
+                            cursorPos = handleTabAutocomplete(pw, shellCtx, sb, cursorPos);
                         }
                     }
                 } catch (Exception e) {
@@ -255,6 +257,82 @@ public class SSHHoney {
                 pw.print("\033[" + moves + "D");
             }
             pw.flush();
+        }
+        
+        private int handleTabAutocomplete(PrintWriter pw, ShellContext ctx, StringBuilder sb, int cursorPos) {
+            String current = sb.toString().substring(0, cursorPos);
+            int lastSpace = current.lastIndexOf(' ');
+            String lastWord = lastSpace != -1 ? current.substring(lastSpace + 1) : current;
+
+            java.util.List<String> candidates = new java.util.ArrayList<>();
+            if (lastSpace == -1) {
+                String[] cmds = {"cd", "ls", "cat", "pwd", "whoami", "id", "uname", "echo", "export", "env", "mkdir", "touch", "rm", "nvidia-smi", "wget", "curl", "history", "exit", "logout"};
+                for (String cmd : cmds) {
+                    if (cmd.startsWith(lastWord)) candidates.add(cmd);
+                }
+            } else {
+                try {
+                    java.nio.file.Path targetDir = ctx.getCurrentDir();
+                    String prefix = lastWord;
+                    int slashIdx = lastWord.lastIndexOf('/');
+                    if (slashIdx != -1) {
+                        String dirPart = lastWord.substring(0, slashIdx);
+                        if (dirPart.isEmpty()) dirPart = "/";
+                        targetDir = ctx.resolvePath(dirPart);
+                        prefix = lastWord.substring(slashIdx + 1);
+                    }
+                    if (java.nio.file.Files.isDirectory(targetDir)) {
+                        try (java.util.stream.Stream<java.nio.file.Path> stream = java.nio.file.Files.list(targetDir)) {
+                            for (java.nio.file.Path p : stream.collect(java.util.stream.Collectors.toList())) {
+                                String name = p.getFileName().toString();
+                                if (name.startsWith(prefix)) {
+                                    if (java.nio.file.Files.isDirectory(p)) name += "/";
+                                    candidates.add(name);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception e) {}
+            }
+
+            if (candidates.isEmpty()) return cursorPos;
+
+            if (candidates.size() == 1) {
+                String match = candidates.get(0);
+                String prefix = lastSpace != -1 && lastWord.lastIndexOf('/') != -1 ? lastWord.substring(lastWord.lastIndexOf('/') + 1) : lastWord;
+                String toAdd = match.substring(prefix.length());
+                if (lastSpace == -1 && !toAdd.endsWith("/")) toAdd += " ";
+                sb.insert(cursorPos, toAdd);
+                int newPos = cursorPos + toAdd.length();
+                redrawLine(pw, ctx, sb, newPos);
+                return newPos;
+            } else {
+                String lcp = candidates.get(0);
+                for (int i = 1; i < candidates.size(); i++) {
+                    String s = candidates.get(i);
+                    int j = 0;
+                    while (j < lcp.length() && j < s.length() && lcp.charAt(j) == s.charAt(j)) j++;
+                    lcp = lcp.substring(0, j);
+                }
+                String prefix = lastSpace != -1 && lastWord.lastIndexOf('/') != -1 ? lastWord.substring(lastWord.lastIndexOf('/') + 1) : lastWord;
+                
+                if (lcp.length() > prefix.length()) {
+                    String toAdd = lcp.substring(prefix.length());
+                    sb.insert(cursorPos, toAdd);
+                    int newPos = cursorPos + toAdd.length();
+                    redrawLine(pw, ctx, sb, newPos);
+                    return newPos;
+                } else {
+                    pw.print("\r\n");
+                    for (String c : candidates) pw.print(c + "  ");
+                    pw.print("\r\n");
+                    pw.print(getPrompt(ctx) + sb.toString());
+                    int moves = sb.length() - cursorPos;
+                    if (moves > 0) pw.print("\033[" + moves + "D");
+                    pw.flush();
+                    return cursorPos;
+                }
+            }
         }
         
         private String getPrompt(ShellContext ctx) {
