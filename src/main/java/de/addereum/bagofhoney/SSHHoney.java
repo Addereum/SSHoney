@@ -132,34 +132,47 @@ public class SSHHoney {
                     StringBuilder sb = new StringBuilder();
                     List<String> history = new java.util.ArrayList<>();
                     int historyIndex = 0;
+                    int cursorPos = 0;
                     int c;
                     while ((c = in.read()) != -1) {
                         if (c == 27) { 
                             int next1 = in.read();
                             if (next1 == '[') {
                                 int next2 = in.read();
-                                if (next2 == 'A') { 
+                                if (next2 == 'A') { // UP
                                     if (historyIndex > 0) {
                                         historyIndex--;
                                         String histCmd = history.get(historyIndex);
-                                        pw.print("\033[2K\r" + getPrompt(shellCtx) + histCmd);
-                                        pw.flush();
                                         sb.setLength(0);
                                         sb.append(histCmd);
+                                        cursorPos = sb.length();
+                                        redrawLine(pw, shellCtx, sb, cursorPos);
                                     }
-                                } else if (next2 == 'B') { 
+                                } else if (next2 == 'B') { // DOWN
                                     if (historyIndex < history.size() - 1) {
                                         historyIndex++;
                                         String histCmd = history.get(historyIndex);
-                                        pw.print("\033[2K\r" + getPrompt(shellCtx) + histCmd);
-                                        pw.flush();
                                         sb.setLength(0);
                                         sb.append(histCmd);
+                                        cursorPos = sb.length();
+                                        redrawLine(pw, shellCtx, sb, cursorPos);
                                     } else if (historyIndex == history.size() - 1 || historyIndex == history.size()) {
                                         historyIndex = history.size();
-                                        pw.print("\033[2K\r" + getPrompt(shellCtx));
-                                        pw.flush();
                                         sb.setLength(0);
+                                        cursorPos = 0;
+                                        redrawLine(pw, shellCtx, sb, cursorPos);
+                                    }
+                                } else if (next2 == 'C') { // RIGHT
+                                    if (cursorPos < sb.length()) {
+                                        cursorPos++;
+                                        pw.print("\033[C");
+                                        pw.flush();
+                                    }
+                                } else if (next2 == 'D') { // LEFT
+                                    if (cursorPos > 0) {
+                                        cursorPos--;
+                                        pw.print("\033[D");
+                                        pw.flush();
                                     }
                                 } 
                             }
@@ -171,6 +184,7 @@ public class SSHHoney {
                             pw.flush();
                             String line = sb.toString();
                             sb.setLength(0);
+                            cursorPos = 0;
 
                             if (!line.trim().isEmpty()) {
                                 history.add(line);
@@ -199,24 +213,30 @@ public class SSHHoney {
                             pw.print(getPrompt(shellCtx));
                             pw.flush();
                         } else if (c == 127 || c == '\b') {
-                            if (sb.length() > 0) {
-                                sb.setLength(sb.length() - 1);
-                                pw.print("\b \b");
-                                pw.flush();
+                            if (cursorPos > 0) {
+                                sb.deleteCharAt(cursorPos - 1);
+                                cursorPos--;
+                                redrawLine(pw, shellCtx, sb, cursorPos);
                             }
                         } else if (c == 3) {
                             pw.print("^C\r\n" + getPrompt(shellCtx));
                             pw.flush();
                             sb.setLength(0);
+                            cursorPos = 0;
                             historyIndex = history.size();
                         } else if (c == 4) {
                             pw.print("logout\r\n");
                             shellCtx.close();
                             break;
                         } else if (c >= 32 && c <= 126) {
-                            sb.append((char) c);
-                            pw.print((char) c);
-                            pw.flush();
+                            sb.insert(cursorPos, (char) c);
+                            cursorPos++;
+                            if (cursorPos == sb.length()) {
+                                pw.print((char) c);
+                                pw.flush();
+                            } else {
+                                redrawLine(pw, shellCtx, sb, cursorPos);
+                            }
                         }
                     }
                 } catch (Exception e) {
@@ -227,6 +247,15 @@ public class SSHHoney {
             });
         }
         @Override public void destroy(ChannelSession ch) { }
+        
+        private void redrawLine(PrintWriter pw, ShellContext ctx, StringBuilder sb, int cursorPos) {
+            pw.print("\033[2K\r" + getPrompt(ctx) + sb.toString());
+            int moves = sb.length() - cursorPos;
+            if (moves > 0) {
+                pw.print("\033[" + moves + "D");
+            }
+            pw.flush();
+        }
         
         private String getPrompt(ShellContext ctx) {
             String dir = ctx.getCurrentDir().toString();
