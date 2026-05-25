@@ -1,5 +1,8 @@
 package de.addereum.bagofhoney;
 
+import de.addereum.bagofhoney.shell.CommandDispatcher;
+import de.addereum.bagofhoney.shell.ShellContext;
+
 import org.apache.sshd.server.SshServer;
 import org.apache.sshd.server.channel.ChannelSession;
 import org.apache.sshd.server.command.Command;
@@ -112,9 +115,19 @@ public class SSHHoney {
         public void start(ChannelSession ch, Environment env) {
             exec.submit(() -> {
                 try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), true)) {
+                    String clientIp = session.getClientAddress() instanceof InetSocketAddress
+                            ? ((InetSocketAddress) session.getClientAddress()).getAddress().getHostAddress()
+                            : String.valueOf(session.getClientAddress());
+                    int clientPort = session.getClientAddress() instanceof InetSocketAddress
+                            ? ((InetSocketAddress) session.getClientAddress()).getPort()
+                            : -1;
+                            
+                    ShellContext shellCtx = new ShellContext(clientIp, clientPort);
+                    CommandDispatcher dispatcher = new CommandDispatcher(dbLogger, malwareFetcher, "SSH");
+                    
                     pw.print("Welcome to Ubuntu 20.04.4 LTS (Focal Fossa)\r\n");
                     pw.print("Last login: " + ZonedDateTime.now().minusMinutes(3) + "\r\n");
-                    pw.print("root@k8s-worker-5:~# ");
+                    pw.print(getPrompt(shellCtx));
                     pw.flush();
                     StringBuilder sb = new StringBuilder();
                     List<String> history = new java.util.ArrayList<>();
@@ -129,7 +142,7 @@ public class SSHHoney {
                                     if (historyIndex > 0) {
                                         historyIndex--;
                                         String histCmd = history.get(historyIndex);
-                                        pw.print("\033[2K\rroot@k8s-worker-5:~# " + histCmd);
+                                        pw.print("\033[2K\r" + getPrompt(shellCtx) + histCmd);
                                         pw.flush();
                                         sb.setLength(0);
                                         sb.append(histCmd);
@@ -138,13 +151,13 @@ public class SSHHoney {
                                     if (historyIndex < history.size() - 1) {
                                         historyIndex++;
                                         String histCmd = history.get(historyIndex);
-                                        pw.print("\033[2K\rroot@k8s-worker-5:~# " + histCmd);
+                                        pw.print("\033[2K\r" + getPrompt(shellCtx) + histCmd);
                                         pw.flush();
                                         sb.setLength(0);
                                         sb.append(histCmd);
                                     } else if (historyIndex == history.size() - 1 || historyIndex == history.size()) {
                                         historyIndex = history.size();
-                                        pw.print("\033[2K\rroot@k8s-worker-5:~# ");
+                                        pw.print("\033[2K\r" + getPrompt(shellCtx));
                                         pw.flush();
                                         sb.setLength(0);
                                     }
@@ -164,39 +177,26 @@ public class SSHHoney {
                                 historyIndex = history.size();
                             }
 
-                            String client = session.getClientAddress() instanceof InetSocketAddress
-                                    ? ((InetSocketAddress) session.getClientAddress()).getAddress().getHostAddress()
-                                    : String.valueOf(session.getClientAddress());
-                            int clientPort = session.getClientAddress() instanceof InetSocketAddress
-                                    ? ((InetSocketAddress) session.getClientAddress()).getPort()
-                                    : -1;
-                            
                             String cmdLine = line.trim();
-                            if (!cmdLine.isEmpty()) {
-                                dbLogger.logSshCommand("SSH", client, clientPort, cmdLine);
-                                
-                                if (cmdLine.startsWith("wget ") || cmdLine.startsWith("curl ")) {
-                                    String url = extractUrl(cmdLine);
-                                    if (url != null) {
-                                        malwareFetcher.fetchAsync(url, client);
-                                    }
-                                }
-                            }
 
                             if (cmdLine.equalsIgnoreCase("exit") || cmdLine.equalsIgnoreCase("logout")) {
                                 pw.print("logout\r\n");
+                                shellCtx.close();
                                 break;
                             }
 
-                            if (cmdLine.equals("history")) {
-                                for (int i = 0; i < history.size(); i++) {
-                                    pw.print(String.format(" %4d  %s\r\n", i + 1, history.get(i)));
+                            if (!cmdLine.isEmpty()) {
+                                if (cmdLine.equals("history")) {
+                                    dbLogger.logSshCommand("SSH", shellCtx.getClientIp(), shellCtx.getClientPort(), cmdLine);
+                                    for (int i = 0; i < history.size(); i++) {
+                                        pw.print(String.format(" %4d  %s\r\n", i + 1, history.get(i)));
+                                    }
+                                } else {
+                                    pw.print(dispatcher.execute(cmdLine, shellCtx));
                                 }
-                            } else {
-                                writeFakeResponse(pw, cmdLine);
                             }
 
-                            pw.print("root@k8s-worker-5:~# ");
+                            pw.print(getPrompt(shellCtx));
                             pw.flush();
                         } else if (c == 127 || c == '\b') {
                             if (sb.length() > 0) {
@@ -205,12 +205,13 @@ public class SSHHoney {
                                 pw.flush();
                             }
                         } else if (c == 3) {
-                            pw.print("^C\r\nroot@k8s-worker-5:~# ");
+                            pw.print("^C\r\n" + getPrompt(shellCtx));
                             pw.flush();
                             sb.setLength(0);
                             historyIndex = history.size();
                         } else if (c == 4) {
                             pw.print("logout\r\n");
+                            shellCtx.close();
                             break;
                         } else if (c >= 32 && c <= 126) {
                             sb.append((char) c);
@@ -226,6 +227,12 @@ public class SSHHoney {
             });
         }
         @Override public void destroy(ChannelSession ch) { }
+        
+        private String getPrompt(ShellContext ctx) {
+            String dir = ctx.getCurrentDir().toString();
+            if (dir.equals("/root")) dir = "~";
+            return ctx.getEnvVars().getOrDefault("USER", "root") + "@k8s-worker-5:" + dir + "# ";
+        }
     }
 
     private static class FakeExecCommand implements Command, CommandLifecycle {
@@ -254,23 +261,18 @@ public class SSHHoney {
         public void start(ChannelSession ch, Environment env) {
             exec.submit(() -> {
                 try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), true)) {
-                    String client = session.getClientAddress() instanceof InetSocketAddress
+                    String clientIp = session.getClientAddress() instanceof InetSocketAddress
                             ? ((InetSocketAddress) session.getClientAddress()).getAddress().getHostAddress()
                             : String.valueOf(session.getClientAddress());
                     int clientPort = session.getClientAddress() instanceof InetSocketAddress
                             ? ((InetSocketAddress) session.getClientAddress()).getPort()
                             : -1;
                     
-                    dbLogger.logSshCommand("SSH", client, clientPort, cmd);
+                    ShellContext shellCtx = new ShellContext(clientIp, clientPort);
+                    CommandDispatcher dispatcher = new CommandDispatcher(dbLogger, malwareFetcher, "SSH");
                     
-                    if (cmd.startsWith("wget ") || cmd.startsWith("curl ")) {
-                        String url = extractUrl(cmd);
-                        if (url != null) {
-                            malwareFetcher.fetchAsync(url, client);
-                        }
-                    }
-                    
-                    writeFakeResponse(pw, cmd);
+                    pw.print(dispatcher.execute(cmd, shellCtx));
+                    shellCtx.close();
                 } catch (Exception ignored) { }
                 finally { if (cb != null) cb.onExit(127); }
             });
@@ -278,28 +280,7 @@ public class SSHHoney {
         @Override public void destroy(ChannelSession ch) { }
     }
 
-    private static String extractUrl(String cmd) {
-        String[] parts = cmd.split("\\s+");
-        for (String p : parts) {
-            if (p.startsWith("http://") || p.startsWith("https://")) {
-                return p.replace("'", "").replace("\"", "");
-            }
-        }
-        return null;
-    }
 
-    private static void writeFakeResponse(PrintWriter pw, String line) {
-        String tLine = line.trim();
-        if (tLine.isEmpty()) return;
-        if (tLine.equals("whoami")) pw.print("root\r\n");
-        else if (tLine.equals("id")) pw.print("uid=0(root) gid=0(root) groups=0(root)\r\n");
-        else if (tLine.equals("pwd")) pw.print("/root\r\n");
-        else if (tLine.equals("uname -a") || tLine.equals("uname")) pw.print("Linux k8s-worker-5 5.4.0-104-generic #118-Ubuntu SMP Wed Mar 2 19:02:41 UTC 2022 x86_64 x86_64 x86_64 GNU/Linux\r\n");
-        else if (tLine.startsWith("ls")) pw.print("snap  scripts  README.txt\r\n");
-        else if (tLine.startsWith("echo ")) pw.print(tLine.substring(5) + "\r\n");
-        else if (tLine.startsWith("wget ") || tLine.startsWith("curl ")) pw.print("Resolving host... connected.\r\nHTTP request sent, awaiting response... 200 OK\r\nSaving to: 'downloaded_file'\r\n100%[======================================>] 1,024  --.-K/s   in 0s\r\n");
-        else pw.print("bash: " + tLine.split(" ")[0] + ": command not found\r\n");
-    }
 
     public void stop() {
         try {

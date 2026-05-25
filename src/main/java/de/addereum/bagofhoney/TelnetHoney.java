@@ -1,5 +1,8 @@
 package de.addereum.bagofhoney;
 
+import de.addereum.bagofhoney.shell.CommandDispatcher;
+import de.addereum.bagofhoney.shell.ShellContext;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -74,8 +77,11 @@ public class TelnetHoney {
             writer.print("\r\nWelcome to Ubuntu 20.04.4 LTS (Focal Fossa)\r\n");
             writer.print("Last login: Wed Mar  2 19:02:41 2022 from 192.168.1.100\r\n");
             
+            ShellContext shellCtx = new ShellContext(clientIp, clientPort);
+            CommandDispatcher dispatcher = new CommandDispatcher(dbLogger, malwareFetcher, "TELNET");
+            
             while (running) {
-                writer.print("root@k8s-worker-5:~# ");
+                writer.print(getPrompt(shellCtx));
                 writer.flush();
                 
                 String line = reader.readLine();
@@ -88,17 +94,11 @@ public class TelnetHoney {
                 
                 if (cmd.equalsIgnoreCase("exit") || cmd.equalsIgnoreCase("logout") || cmd.equalsIgnoreCase("quit")) {
                     writer.print("logout\r\n");
+                    shellCtx.close();
                     break;
                 }
                 
-                if (cmd.startsWith("wget ") || cmd.startsWith("curl ")) {
-                    String url = extractUrl(cmd);
-                    if (url != null) {
-                        malwareFetcher.fetchAsync(url, clientIp);
-                    }
-                }
-                
-                writeFakeResponse(writer, cmd);
+                writer.print(dispatcher.execute(cmd, shellCtx));
             }
             
         } catch (Exception e) {
@@ -106,26 +106,10 @@ public class TelnetHoney {
         }
     }
 
-    private String extractUrl(String cmd) {
-        String[] parts = cmd.split("\\s+");
-        for (String p : parts) {
-            if (p.startsWith("http://") || p.startsWith("https://")) {
-                return p.replace("'", "").replace("\"", "");
-            }
-        }
-        return null;
-    }
-
-    private void writeFakeResponse(PrintWriter pw, String line) {
-        String tLine = line.trim();
-        if (tLine.equals("whoami")) pw.print("root\r\n");
-        else if (tLine.equals("id")) pw.print("uid=0(root) gid=0(root) groups=0(root)\r\n");
-        else if (tLine.equals("pwd")) pw.print("/root\r\n");
-        else if (tLine.equals("uname -a") || tLine.equals("uname")) pw.print("Linux k8s-worker-5 5.4.0-104-generic #118-Ubuntu SMP Wed Mar 2 19:02:41 UTC 2022 x86_64 x86_64 x86_64 GNU/Linux\r\n");
-        else if (tLine.startsWith("ls")) pw.print("snap  scripts  README.txt\r\n");
-        else if (tLine.startsWith("echo ")) pw.print(tLine.substring(5) + "\r\n");
-        else if (tLine.startsWith("wget ") || tLine.startsWith("curl ")) pw.print("Resolving host... connected.\r\nHTTP request sent, awaiting response... 200 OK\r\nSaving to: 'downloaded_file'\r\n100%[======================================>] 1,024  --.-K/s   in 0s\r\n");
-        else pw.print("bash: " + tLine.split(" ")[0] + ": command not found\r\n");
+    private String getPrompt(ShellContext ctx) {
+        String dir = ctx.getCurrentDir().toString();
+        if (dir.equals("/root")) dir = "~";
+        return ctx.getEnvVars().getOrDefault("USER", "root") + "@k8s-worker-5:" + dir + "# ";
     }
 
     public void stop() {
