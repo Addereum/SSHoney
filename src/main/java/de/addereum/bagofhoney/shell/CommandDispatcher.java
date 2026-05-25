@@ -273,8 +273,8 @@ public class CommandDispatcher {
                "| Fan  Temp  Perf  Pwr:Usage/Cap|         Memory-Usage | GPU-Util  Compute M. |\r\n" +
                "|                               |                      |               MIG M. |\r\n" +
                "|===============================+======================+======================|\r\n" +
-               "|   0  Tesla T4            Off  | 00000000:00:04.0 Off |                    0 |\r\n" +
-               "| N/A   32C    P8     9W /  70W |      0MiB / 15109MiB |      0%      Default |\r\n" +
+               "|   0  Tesla T4            On   | 00000000:00:04.0 Off |                    0 |\r\n" +
+               "| N/A   43C    P0    28W /  70W |    819MiB / 15109MiB |      4%      Default |\r\n" +
                "|                               |                      |                  N/A |\r\n" +
                "+-------------------------------+----------------------+----------------------+\r\n";
     }
