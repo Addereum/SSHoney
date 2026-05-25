@@ -69,6 +69,9 @@ public class CommandDispatcher {
                 case "touch": output = cmdTouch(args, ctx); break;
                 case "rm": output = cmdRm(args, ctx); break;
                 case "nvidia-smi": output = handleNvidiaSmi(); break;
+                case "docker": output = handleDocker(args); break;
+                case "kubectl": output = handleKubectl(args); break;
+                case "ps": output = handlePs(args); break;
                 case "wget":
                 case "curl": output = handleDownload(args); break;
                 default: output = "bash: " + cmd + ": command not found\r\n"; break;
@@ -277,6 +280,56 @@ public class CommandDispatcher {
                "| N/A   43C    P0    28W /  70W |    819MiB / 15109MiB |      4%      Default |\r\n" +
                "|                               |                      |                  N/A |\r\n" +
                "+-------------------------------+----------------------+----------------------+\r\n";
+    }
+
+    private String handleDocker(String[] args) {
+        if (args.length > 1 && args[1].equals("ps")) {
+            return "CONTAINER ID   IMAGE                 COMMAND                  CREATED      STATUS      PORTS                                       NAMES\r\n" +
+                   "a1b2c3d4e5f6   redis:alpine          \"docker-entrypoint.s…\"   2 days ago   Up 2 days   0.0.0.0:6379->6379/tcp, :::6379->6379/tcp   redis-cache\r\n" +
+                   "b2c3d4e5f6a1   nginx:latest          \"/docker-entrypoint.…\"   5 days ago   Up 5 days   0.0.0.0:80->80/tcp, :::80->80/tcp           nginx-proxy\r\n" +
+                   "c3d4e5f6a1b2   bitcoin/bitcoin:0.21  \"bitcoind -printtoco…\"   1 week ago   Up 1 week   0.0.0.0:8333->8333/tcp                      bitcoin-node\r\n" +
+                   "d4e5f6a1b2c3   mysql:5.7             \"docker-entrypoint.s…\"   2 weeks ago  Up 2 weeks  0.0.0.0:3306->3306/tcp, :::3306->3306/tcp   mysql-db\r\n";
+        }
+        return "Usage:  docker [OPTIONS] COMMAND\r\n\r\nA self-sufficient runtime for containers\r\n";
+    }
+
+    private String handleKubectl(String[] args) {
+        if (args.length > 1 && args[1].equals("get") && args.length > 2 && args[2].equals("pods")) {
+            return "NAMESPACE     NAME                               READY   STATUS    RESTARTS   AGE\r\n" +
+                   "kube-system   coredns-74ff55c5b-xyz12            1/1     Running   0          42d\r\n" +
+                   "kube-system   coredns-74ff55c5b-abc34            1/1     Running   0          42d\r\n" +
+                   "kube-system   etcd-k8s-master                    1/1     Running   0          42d\r\n" +
+                   "kube-system   kube-apiserver-k8s-master          1/1     Running   0          42d\r\n" +
+                   "kube-system   kube-controller-manager-k8s-master 1/1     Running   1          42d\r\n" +
+                   "kube-system   kube-proxy-abcde                   1/1     Running   0          42d\r\n" +
+                   "kube-system   kube-scheduler-k8s-master          1/1     Running   0          42d\r\n" +
+                   "default       nginx-deployment-75b59d57f4-x89p2  1/1     Running   0          12d\r\n" +
+                   "default       redis-master-5d8b66464f-qwerty     1/1     Running   0          12d\r\n" +
+                   "default       ml-training-job-gpu-01             1/1     Running   0          5h\r\n";
+        }
+        return "kubectl controls the Kubernetes cluster manager.\r\n";
+    }
+
+    private String handlePs(String[] args) {
+        return "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND\r\n" +
+               "root           1  0.0  0.1 100980 11468 ?        Ss   Mar02   0:05 /sbin/init\r\n" +
+               "root           2  0.0  0.0      0     0 ?        S    Mar02   0:00 [kthreadd]\r\n" +
+               "root          10  0.0  0.0      0     0 ?        I<   Mar02   0:00 [mm_percpu_wq]\r\n" +
+               "root         104  0.0  0.0  45612  6132 ?        Ss   Mar02   0:01 /lib/systemd/systemd-journald\r\n" +
+               "root         135  0.0  0.0  21704  3948 ?        Ss   Mar02   0:00 /lib/systemd/systemd-udevd\r\n" +
+               "systemd+     450  0.0  0.0  24248  6500 ?        Ss   Mar02   0:00 /lib/systemd/systemd-resolved\r\n" +
+               "root         489  0.0  0.0  16616  2152 ?        Ss   Mar02   0:00 /usr/sbin/cron -f\r\n" +
+               "message+     490  0.0  0.0   7432  3860 ?        Ss   Mar02   0:01 /usr/bin/dbus-daemon --system --address=systemd:\r\n" +
+               "root         496  0.0  0.1  20120 10240 ?        Ss   Mar02   0:00 /usr/bin/python3 /usr/bin/networkd-dispatcher\r\n" +
+               "root         505  0.0  0.0 220028  4164 ?        Ssl  Mar02   0:02 /usr/sbin/rsyslogd -n\r\n" +
+               "root         511  0.0  0.1  16744  8128 ?        Ss   Mar02   0:00 /lib/systemd/systemd-logind\r\n" +
+               "root         542  0.0  0.0  12176  2248 ?        Ss   Mar02   0:00 /sbin/agetty -o -p -- \\u --noclear tty1 linux\r\n" +
+               "root         689  0.0  0.0  15716  5992 ?        Ss   Mar02   0:01 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\r\n" +
+               "root        1023  0.0  0.5 1381200 45812 ?       Ssl  Mar02   0:15 /usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock\r\n" +
+               "root        1105  0.0  0.3 1251320 28912 ?       Ssl  Mar02   0:08 /usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf\r\n" +
+               "root        2401  5.2  3.1 3412952 254120 ?      Sl   09:12   0:23 /usr/bin/python3 /opt/ai-training/train_model_v2.py --gpu 0\r\n" +
+               "root        2455  0.0  0.0   8360  3448 pts/0    Ss   09:15   0:00 -bash\r\n" +
+               "root        2488  0.0  0.0  10616  3300 pts/0    R+   09:16   0:00 ps aux\r\n";
     }
 
     private String handleGrep(String output, String grepCmd) {
