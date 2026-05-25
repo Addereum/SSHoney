@@ -44,7 +44,7 @@ services:
       - "2222:2222/tcp"
       - "2323:2323/tcp"
       - "5000:5000/tcp"
-      - "8082:8080/tcp"
+      - "8080:8080/tcp"
       - "3000:3000/tcp"
       - "4000:4000/udp"
       - "53:53/udp"
@@ -68,7 +68,7 @@ services:
     container_name: bagofhoney-panel
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8084:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       - db
     environment:
