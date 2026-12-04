@@ -41,6 +41,11 @@ public class CommandDispatcher {
             dbLogger.logSshCommand(protocol, ctx.getClientIp(), ctx.getClientPort(), line, sessionId);
         }
 
+        // sudo: strip the prefix and run the inner command (root anyway)
+        while (line.startsWith("sudo ")) {
+            line = line.substring(5).trim();
+        }
+
         // Fetch malware for wget/curl
         if (malwareFetcher != null && (line.startsWith("wget ") || line.startsWith("curl "))) {
             String url = extractUrl(line);
@@ -52,12 +57,9 @@ public class CommandDispatcher {
         // Expand environment variables (e.g., $USER)
         line = expandVariables(line, ctx.getEnvVars());
 
-        // Split by pipe to handle basic grep
-        String[] pipeParts = line.split("\\s*\\|\\s*", 2);
-        String mainCmdLine = pipeParts[0];
-        String grepLine = pipeParts.length > 1 && pipeParts[1].startsWith("grep ") ? pipeParts[1] : null;
-
-        String[] args = mainCmdLine.split("\\s+");
+        // Split into pipe segments; later segments act as filters (grep, base64, ...)
+        String[] pipeParts = line.split("\\s*\\|\\s*");
+        String[] args = pipeParts[0].split("\\s+");
         String cmd = args[0];
 
         String output;
@@ -66,9 +68,14 @@ public class CommandDispatcher {
                 case "cd": output = cmdCd(args, ctx); break;
                 case "ls": output = cmdLs(args, ctx); break;
                 case "cat": output = cmdCat(args, ctx); break;
+                case "cp": output = cmdCp(args, ctx); break;
+                case "mv": output = cmdMv(args, ctx); break;
+                case "chmod":
+                case "chown": output = cmdChmod(args, ctx); break;
                 case "pwd": output = ctx.getCurrentDir().toString() + "\r\n"; break;
                 case "whoami": output = "root\r\n"; break;
                 case "id": output = "uid=0(root) gid=0(root) groups=0(root)\r\n"; break;
+                case "hostname": output = "k8s-worker-5\r\n"; break;
                 case "uname": output = handleUname(args); break;
                 case "echo": output = handleEcho(args); break;
                 case "export": output = cmdExport(args, ctx); break;
@@ -76,6 +83,29 @@ public class CommandDispatcher {
                 case "mkdir": output = cmdMkdir(args, ctx); break;
                 case "touch": output = cmdTouch(args, ctx); break;
                 case "rm": output = cmdRm(args, ctx); break;
+                case "grep": output = cmdGrepFile(args, ctx); break;
+                case "head":
+                case "tail": output = cmdHeadTail(args, ctx, cmd); break;
+                case "wc": output = cmdWc(args, ctx); break;
+                case "df": output = handleDf(args); break;
+                case "free": output = handleFree(args); break;
+                case "top":
+                case "htop": output = handleTop(args); break;
+                case "uptime": output = handleUptime(); break;
+                case "date": output = handleDate(); break;
+                case "ping": output = handlePing(args); break;
+                case "ip":
+                case "ifconfig": output = handleIp(args); break;
+                case "netstat":
+                case "ss": output = handleNetstat(args); break;
+                case "apt":
+                case "apt-get": output = handleApt(args); break;
+                case "systemctl": output = handleSystemctl(args); break;
+                case "service": output = handleService(args); break;
+                case "crontab": output = handleCrontab(args); break;
+                case "base64": output = handleBase64(args); break;
+                case "md5sum":
+                case "sha256sum": output = cmdHashSum(args, ctx, cmd); break;
                 case "nvidia-smi": output = handleNvidiaSmi(); break;
                 case "docker": output = handleDocker(args); break;
                 case "kubectl": output = handleKubectl(args); break;
@@ -84,11 +114,23 @@ public class CommandDispatcher {
                 case "curl": output = handleDownload(args); break;
                 default: output = "bash: " + cmd + ": command not found\r\n"; break;
             }
-            
-            if (grepLine != null && !output.isEmpty()) {
-                output = handleGrep(output, grepLine);
+
+            // Apply pipe filters
+            for (int i = 1; i < pipeParts.length; i++) {
+                String filter = pipeParts[i].trim();
+                if (filter.startsWith("grep")) {
+                    output = handleGrep(output, filter);
+                } else if (filter.equals("base64")) {
+                    output = java.util.Base64.getEncoder().encodeToString(output.getBytes(java.nio.charset.StandardCharsets.UTF_8)).replaceAll("(.{76})", "$1\r\n") + "\r\n";
+                } else if (filter.equals("base64 -d") || filter.equals("base64 --decode")) {
+                    output = new String(java.util.Base64.getMimeDecoder().decode(output.trim()), java.nio.charset.StandardCharsets.UTF_8);
+                } else if (filter.equals("wc -l")) {
+                    output = String.valueOf(output.split("\r\n|\n").length) + "\r\n";
+                } else {
+                    break; // unknown filter: keep output as-is
+                }
             }
-            
+
             return output;
         } catch (Exception e) {
             return "bash: " + cmd + ": error executing command\r\n";
@@ -343,10 +385,10 @@ public class CommandDispatcher {
     private String handleGrep(String output, String grepCmd) {
         String[] grepArgs = grepCmd.split("\\s+");
         if (grepArgs.length < 2) return output; // invalid grep
-        
+
         String searchTerm = grepArgs[1].replace("\"", "").replace("'", "");
         boolean ignoreCase = Arrays.asList(grepArgs).contains("-i");
-        
+
         if (ignoreCase) searchTerm = searchTerm.toLowerCase();
 
         StringBuilder res = new StringBuilder();
@@ -358,5 +400,446 @@ public class CommandDispatcher {
             }
         }
         return res.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // System-Optik: df, free, top, uptime, date, Netzwerk
+    // ------------------------------------------------------------------
+
+    private String handleDf(String[] args) {
+        return "Filesystem      Size  Used Avail Use% Mounted on\r\n" +
+               "udev             16G     0   16G   0% /dev\r\n" +
+               "tmpfs           3.2G  1.1M  3.2G   1% /run\r\n" +
+               "/dev/sda1        78G   31G   47G  40% /\r\n" +
+               "tmpfs            16G     0   16G   0% /dev/shm\r\n" +
+               "tmpfs           5.0M     0  5.0M   0% /run/lock\r\n" +
+               "tmpfs            16G     0   16G   0% /sys/fs/cgroup\r\n" +
+               "/dev/sdb1       234G   89G  133G  41% /data\r\n" +
+               "overlay          78G   31G   47G  40% /var/lib/docker/overlay2/.../merged\r\n" +
+               "tmpfs           3.2G     0  3.2G   0% /run/user/0\r\n";
+    }
+
+    private String handleFree(String[] args) {
+        if (Arrays.asList(args).contains("-m")) {
+            return "              total        used        free      shared  buff/cache   available\r\n" +
+                   "Mem:          32106        8437        4218         211       19450       23110\r\n" +
+                   "Swap:          2047           0        2047\r\n";
+        }
+        return "               total        used        free      shared  buff/cache   available\r\n" +
+               "Mem:            31Gi       8.2Gi       4.1Gi       206Mi        19Gi        22Gi\r\n" +
+               "Swap:          2.0Gi          0B       2.0Gi\r\n";
+    }
+
+    private String handleUptime() {
+        return String.format(" %tT up 42 days,  3:%02d,  1 user,  load average: 0.52, 0.58, 0.60\r\n",
+                java.time.LocalTime.now(), java.time.LocalDateTime.now().getSecond() % 60);
+    }
+
+    private String handleDate() {
+        java.time.format.DateTimeFormatter fmt =
+                java.time.format.DateTimeFormatter.ofPattern("EEE MMM d HH:mm:ss zzz yyyy", java.util.Locale.ENGLISH);
+        return java.time.ZonedDateTime.now(java.time.ZoneId.of("UTC")).format(fmt) + "\r\n";
+    }
+
+    private String handleTop(String[] args) {
+        boolean batchMode = Arrays.asList(args).contains("-bn1") || Arrays.asList(args).contains("-n1");
+        String header = String.format(
+                "top - %tT up 42 days,  3:11,  1 user,  load average: 0.52, 0.58, 0.60\r\n" +
+                "Tasks: 178 total,   1 running, 177 sleeping,   0 stopped,   0 zombie\r\n" +
+                "%%Cpu(s):  4.2 us,  1.1 sy,  0.0 ni, 94.1 id,  0.4 wa,  0.0 hi,  0.2 si,  0.0 st\r\n" +
+                "MiB Mem :  32106.0 total,   4218.5 free,   8437.2 used,  19450.3 buff/cache\r\n" +
+                "MiB Swap:   2048.0 total,   2048.0 free,      0.0 used.  23110.4 avail Mem\r\n" +
+                "\r\n",
+                java.time.LocalTime.now());
+        String procs = handlePs(args).replace("\r\n", "\n").trim();
+        StringBuilder sb = new StringBuilder(header);
+        if (batchMode) {
+            sb.append(procs.replace("\n", "\r\n")).append("\r\n");
+        } else {
+            // interactive-style: static snapshot like an attached terminal
+            sb.append(procs.replace("\n", "\r\n")).append("\r\n");
+        }
+        return sb.toString();
+    }
+
+    private String handleIp(String[] args) {
+        return "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN group default qlen 1000\r\n" +
+               "    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\r\n" +
+               "    inet 127.0.0.1/8 scope host lo\r\n" +
+               "       valid_lft forever preferred_lft forever\r\n" +
+               "    inet6 ::1/128 scope host \r\n" +
+               "       valid_lft forever preferred_lft forever\r\n" +
+               "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP group default qlen 1000\r\n" +
+               "    link/ether 96:00:02:4a:7b:c1 brd ff:ff:ff:ff:ff:ff\r\n" +
+               "    inet 45.132.227.10/24 brd 45.132.227.255 scope global eth0\r\n" +
+               "       valid_lft 71999sec preferred_lft 71999sec\r\n" +
+               "    inet6 fe80::9400:2ff:fe4a:7bc1/64 scope link \r\n" +
+               "       valid_lft forever preferred_lft forever\r\n" +
+               "3: docker0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue state DOWN group default \r\n" +
+               "    link/ether 02:42:8c:1d:e4:9f brd ff:ff:ff:ff:ff:ff\r\n" +
+               "    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\r\n" +
+               "       valid_lft forever preferred_lft forever\r\n" +
+               "4: cni0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc fq_codel state UP group default qlen 1000\r\n" +
+               "    link/ether 9a:1c:44:02:aa:3e brd ff:ff:ff:ff:ff:ff\r\n" +
+               "    inet 10.244.0.1/24 brd 10.244.0.255 scope global cni0\r\n" +
+               "       valid_lft forever preferred_lft forever\r\n";
+    }
+
+    private String handleNetstat(String[] args) {
+        return "Active Internet connections (only servers)\r\n" +
+               "Proto Recv-Q Send-Q Local Address           Foreign Address         State       PID/Program name    \r\n" +
+               "tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN      689/sshd             \r\n" +
+               "tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN      1023/docker-proxy    \r\n" +
+               "tcp        0      0 0.0.0.0:443             0.0.0.0:*               LISTEN      1023/docker-proxy    \r\n" +
+               "tcp        0      0 127.0.0.1:5432          0.0.0.0:*               LISTEN      1122/postgres        \r\n" +
+               "tcp        0      0 0.0.0.0:10250           0.0.0.0:*               LISTEN      1105/kubelet         \r\n" +
+               "tcp        0      0 0.0.0.0:3000            0.0.0.0:*               LISTEN      1023/docker-proxy    \r\n" +
+               "tcp6       0      0 :::22                   :::*                    LISTEN      689/sshd             \r\n" +
+               "tcp6       0      0 :::80                   :::*                    LISTEN      1023/docker-proxy    \r\n" +
+               "udp        0      0 127.0.0.53:53           0.0.0.0:*                           450/systemd-resolve  \r\n" +
+               "udp        0      0 0.0.0.0:4000            0.0.0.0:*                           1023/docker-proxy    \r\n" +
+               "Active UNIX domain sockets (only servers)\r\n" +
+               "Proto RefCnt Flags       Type       State         I-Node   PID/Program name    Path\r\n" +
+               "unix  2      [ ACC ]     STREAM     LISTENING     18765    689/sshd            /run/sshd.socket\r\n" +
+               "unix  2      [ ACC ]     STREAM     LISTENING     12045    1023/dockerd        /var/run/docker.sock\r\n";
+    }
+
+    private String handlePing(String[] args) {
+        String host = null;
+        for (int i = 1; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("-c") || a.equals("-w") || a.equals("-W") || a.equals("-t") || a.equals("-i") || a.equals("-s")) {
+                i++; // skip the option's value
+                continue;
+            }
+            if (!a.startsWith("-")) { host = a; break; }
+        }
+        if (host == null) {
+            return "ping: usage error: Destination address required\r\n";
+        }
+        String ip;
+        try {
+            ip = java.net.InetAddress.getByName(host).getHostAddress();
+        } catch (Exception e) {
+            return "ping: " + host + ": Name or service not known\r\n";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format("PING %s (%s) 56(84) bytes of data.\r\n", host, ip));
+        double total = 0;
+        for (int i = 1; i <= 4; i++) {
+            double ms = 11.0 + (i * 1.7);
+            total += ms;
+            sb.append(String.format("64 bytes from %s (%s): icmp_seq=%d ttl=55 time=%.1f ms\r\n", host, ip, i, ms));
+        }
+        sb.append(String.format("\r\n--- %s ping statistics ---\r\n", host));
+        sb.append("4 packets transmitted, 4 received, 0% packet loss, time 3005ms\r\n");
+        sb.append(String.format("rtt min/avg/max/mdev = 11.0/%.1f/16.1/1.9 ms\r\n", total / 4));
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // Paketverwaltung & Dienste (apt, systemctl, crontab)
+    // ------------------------------------------------------------------
+
+    private String handleApt(String[] args) {
+        if (args.length < 2) {
+            return "apt 2.0.10 (amd64)\r\nUsage: apt [options] command\r\n";
+        }
+        String sub = args[1];
+        switch (sub) {
+            case "update":
+                return "Hit:1 http://archive.ubuntu.com/ubuntu focal InRelease\r\n" +
+                       "Hit:2 http://archive.ubuntu.com/ubuntu focal-updates InRelease\r\n" +
+                       "Hit:3 http://security.ubuntu.com/ubuntu focal-security InRelease\r\n" +
+                       "Hit:4 https://nvidia.github.io/libnvidia-container/stable/ubuntu20.04/amd64  InRelease\r\n" +
+                       "Reading package lists... Done\r\n" +
+                       "Building dependency tree       \r\n" +
+                       "Reading state information... Done\r\n" +
+                       "All packages are up to date.\r\n";
+            case "install":
+                String pkg = args.length > 2 ? args[args.length - 1] : "?";
+                return "Reading package lists... Done\r\n" +
+                       "Building dependency tree       \r\n" +
+                       "Reading state information... Done\r\n" +
+                       "The following NEW packages will be installed:\r\n" +
+                       "  " + pkg + "\r\n" +
+                       "0 upgraded, 1 newly installed, 0 to remove and 12 not upgraded.\r\n" +
+                       "Need to get 1,234 kB of archives.\r\n" +
+                       "After this operation, 5,120 kB of additional disk space will be used.\r\n" +
+                       "Get:1 http://archive.ubuntu.com/ubuntu focal/main amd64 " + pkg + " amd64 1.0-2 [1,234 kB]\r\n" +
+                       "Fetched 1,234 kB in 0s (12.4 MB/s)\r\n" +
+                       "Selecting previously unselected package " + pkg + ".\r\n" +
+                       "Preparing to unpack .../" + pkg + "_1.0-2_amd64.deb ...\r\n" +
+                       "Unpacking " + pkg + " (1.0-2) ...\r\n" +
+                       "Setting up " + pkg + " (1.0-2) ...\r\n" +
+                       "Processing triggers for man-db (2.9.1-1) ...\r\n";
+            case "upgrade":
+            case "dist-upgrade":
+                return "Reading package lists... Done\r\n" +
+                       "Building dependency tree       \r\n" +
+                       "Reading state information... Done\r\n" +
+                       "Calculating upgrade... Done\r\n" +
+                       "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\r\n";
+            case "list":
+                return "iptables/focal-updates,focal-security,now 1.8.4-3ubuntu2.1 amd64 [installed]\r\n" +
+                       "openssl/focal-updates,focal-security,now 1.1.1f-1ubuntu2.23 amd64 [installed,upgradable to: 1.1.1f-1ubuntu2.24]\r\n" +
+                       "docker-ce/focal,now 5:24.0.7-1~ubuntu.20.04~focal amd64 [installed]\r\n";
+            default:
+                return "E: Invalid operation: " + sub + "\r\n";
+        }
+    }
+
+    private static final java.util.Map<String, String> SERVICES = java.util.Map.of(
+            "ssh", "OpenBSD Secure Shell server",
+            "sshd", "OpenBSD Secure Shell server",
+            "docker", "Docker Application Container Engine",
+            "kubelet", "kubelet: The Kubernetes Node Agent",
+            "nginx", "A high performance web server and a reverse proxy server",
+            "cron", "Regular background program processing daemon",
+            "nvidia-persistenced", "NVIDIA Persistence Daemon"
+    );
+
+    private String handleSystemctl(String[] args) {
+        if (args.length < 2) return "";
+        String sub = args[1];
+        String unit = args.length > 2 ? args[2].replaceAll("\\.service$", "") : null;
+
+        switch (sub) {
+            case "status": {
+                if (unit == null) return "";
+                String desc = SERVICES.get(unit);
+                if (desc == null) {
+                    return "Unit " + unit + ".service could not be found.\r\n";
+                }
+                return String.format(
+                        "\u25CF %s.service - %s\r\n" +
+                        "     Loaded: loaded (/lib/systemd/system/%s.service; enabled; vendor preset: enabled)\r\n" +
+                        "     Active: active (running) since %s; 42 days ago\r\n" +
+                        "   Main PID: %d (%s)\r\n" +
+                        "      Tasks: 3 (limit: 4915)\r\n" +
+                        "     Memory: 12.4M\r\n" +
+                        "     CGroup: /system.slice/%s.service\r\n" +
+                        "             \u2514\u2500%d /usr/sbin/%s\r\n",
+                        unit, desc, unit,
+                        java.time.ZonedDateTime.now().minusDays(42)
+                                .format(java.time.format.DateTimeFormatter.ofPattern("EEE yyyy-MM-dd HH:mm:ss z", java.util.Locale.ENGLISH)),
+                        700 + unit.length(), unit, unit, 700 + unit.length(), unit);
+            }
+            case "start":
+            case "stop":
+            case "restart":
+            case "enable":
+            case "disable":
+            case "reload":
+                if (unit != null && !SERVICES.containsKey(unit)) {
+                    return "Failed to " + sub + " " + unit + ".service: Unit " + unit + ".service not found.\r\n";
+                }
+                return "";
+            case "list-units":
+            case "list-unit-files":
+                return "UNIT LOAD ACTIVE SUB DESCRIPTION\r\n" +
+                       "ssh.service loaded active running OpenBSD Secure Shell server\r\n" +
+                       "docker.service loaded active running Docker Application Container Engine\r\n" +
+                       "kubelet.service loaded active running kubelet: The Kubernetes Node Agent\r\n" +
+                       "cron.service loaded active running Regular background program processing daemon\r\n" +
+                       "\r\n";
+            default:
+                return "Unknown operation " + sub + ".\r\n";
+        }
+    }
+
+    private String handleService(String[] args) {
+        if (args.length < 3) {
+            return "Usage: service <option> | --status-all | [ service_name [ command | --full-restart ] ]\r\n";
+        }
+        String name = args[1];
+        String action = args[2];
+        if (!SERVICES.containsKey(name)) {
+            return "service: unrecognized service\r\n";
+        }
+        if (action.equals("status")) {
+            return handleSystemctl(new String[]{"systemctl", "status", name});
+        }
+        return "";
+    }
+
+    private String handleCrontab(String[] args) {
+        if (args.length >= 2 && args[1].equals("-l")) {
+            return "# m h  dom mon dow   command\r\n" +
+                   "0 3 * * * /usr/bin/certbot renew --quiet\r\n" +
+                   "30 2 * * 0 /root/scripts/backup.sh >> /var/log/backup.log 2>&1\r\n" +
+                   "*/5 * * * * /usr/local/bin/monitor_gpu.sh > /dev/null 2>&1\r\n" +
+                   "0 */6 * * * docker system prune -f > /dev/null 2>&1\r\n";
+        }
+        if (args.length >= 2 && (args[1].equals("-r") || args[1].equals("-e"))) {
+            return ""; // pretend it worked
+        }
+        if (args.length >= 3 && args[1].equals("-u")) {
+            return "";
+        }
+        return "";
+    }
+
+    // ------------------------------------------------------------------
+    // Dateioperationen: chmod/chown, cp, mv, Hashes, grep/head/tail/wc
+    // ------------------------------------------------------------------
+
+    private String cmdChmod(String[] args, ShellContext ctx) {
+        if (args.length < 2) return "";
+        // last argument is (one of) the target path(s)
+        for (int i = 2; i < args.length; i++) {
+            if (args[i].startsWith("-")) continue;
+            Path target = ctx.resolvePath(args[i]);
+            if (!Files.exists(target)) {
+                return "chmod: cannot access '" + args[i] + "': No such file or directory\r\n";
+            }
+        }
+        return "";
+    }
+
+    private String cmdCp(String[] args, ShellContext ctx) throws IOException {
+        if (args.length < 3) return "cp: missing file operand\r\n";
+        Path src = ctx.resolvePath(args[args.length - 2]);
+        Path dst = ctx.resolvePath(args[args.length - 1]);
+        if (!Files.exists(src)) {
+            return "cp: cannot stat '" + args[args.length - 2] + "': No such file or directory\r\n";
+        }
+        Path dest = Files.isDirectory(dst) ? dst.resolve(src.getFileName()) : dst;
+        Files.copy(src, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return "";
+    }
+
+    private String cmdMv(String[] args, ShellContext ctx) throws IOException {
+        if (args.length < 3) return "mv: missing file operand\r\n";
+        Path src = ctx.resolvePath(args[args.length - 2]);
+        Path dst = ctx.resolvePath(args[args.length - 1]);
+        if (!Files.exists(src)) {
+            return "mv: cannot stat '" + args[args.length - 2] + "': No such file or directory\r\n";
+        }
+        Path dest = Files.isDirectory(dst) ? dst.resolve(src.getFileName()) : dst;
+        Files.move(src, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return "";
+    }
+
+    private String cmdHashSum(String[] args, ShellContext ctx, String cmd) throws IOException {
+        if (args.length < 2) {
+            return cmd + ": missing file operand\r\n";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].startsWith("-")) continue;
+            Path target = ctx.resolvePath(args[i]);
+            if (!Files.exists(target) || Files.isDirectory(target)) {
+                sb.append(cmd).append(": ").append(args[i]).append(": No such file or directory\r\n");
+                continue;
+            }
+            byte[] data = Files.readAllBytes(target);
+            String algo = cmd.equals("md5sum") ? "MD5" : "SHA-256";
+            java.security.MessageDigest md;
+            try {
+                md = java.security.MessageDigest.getInstance(algo);
+            } catch (Exception e) {
+                continue;
+            }
+            byte[] digest = md.digest(data);
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) hex.append(String.format("%02x", b));
+            sb.append(hex).append("  ").append(args[i]).append("\r\n");
+        }
+        return sb.toString();
+    }
+
+    private String cmdGrepFile(String[] args, ShellContext ctx) throws IOException {
+        if (args.length < 3) return "usage: grep [-i] PATTERN FILE...\r\n";
+        String pattern = args[args.length - 2];
+        boolean ignoreCase = Arrays.asList(args).contains("-i");
+        if (ignoreCase) pattern = pattern.toLowerCase();
+        StringBuilder sb = new StringBuilder();
+        for (int i = args.length - 1; i >= 2; i--) {
+            if (args[i].startsWith("-")) continue;
+            Path target = ctx.resolvePath(args[i]);
+            if (!Files.exists(target)) {
+                sb.append("grep: ").append(args[i]).append(": No such file or directory\r\n");
+                continue;
+            }
+            String content = Files.isDirectory(target) ? "" : Files.readString(target);
+            for (String l : content.split("\r\n|\n")) {
+                String check = ignoreCase ? l.toLowerCase() : l;
+                if (check.contains(pattern)) sb.append(l).append("\r\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String cmdHeadTail(String[] args, ShellContext ctx, String cmd) throws IOException {
+        if (args.length < 2) return "";
+        int n = 10;
+        String fileArg = null;
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].startsWith("-n") && args[i].length() > 2) {
+                try { n = Integer.parseInt(args[i].substring(2)); } catch (NumberFormatException ignored) {}
+            } else if (args[i].equals("-n") && i + 1 < args.length) {
+                try { n = Integer.parseInt(args[i + 1]); i++; } catch (NumberFormatException ignored) {}
+            } else if (!args[i].startsWith("-")) {
+                fileArg = args[i];
+            }
+        }
+        if (fileArg == null) return "";
+        Path target = ctx.resolvePath(fileArg);
+        if (!Files.exists(target)) {
+            return cmd + ": cannot open '" + fileArg + "' for reading: No such file or directory\r\n";
+        }
+        String[] lines = Files.readString(target).split("\r\n|\n");
+        StringBuilder sb = new StringBuilder();
+        if (cmd.equals("head")) {
+            for (int i = 0; i < Math.min(n, lines.length); i++) sb.append(lines[i]).append("\r\n");
+        } else {
+            for (int i = Math.max(0, lines.length - n); i < lines.length; i++) sb.append(lines[i]).append("\r\n");
+        }
+        return sb.toString();
+    }
+
+    private String cmdWc(String[] args, ShellContext ctx) throws IOException {
+        if (args.length < 2) return "";
+        StringBuilder sb = new StringBuilder();
+        boolean countLines = Arrays.asList(args).contains("-l");
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].startsWith("-")) continue;
+            Path target = ctx.resolvePath(args[i]);
+            if (!Files.exists(target)) {
+                sb.append("wc: ").append(args[i]).append(": No such file or directory\r\n");
+                continue;
+            }
+            String content = Files.readString(target);
+            String[] lines = content.split("\r\n|\n");
+            long n = countLines ? lines.length : content.length();
+            sb.append(String.format("%7d %s\r\n", n, args[i]));
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // base64 als eigenständiger Befehl
+    // ------------------------------------------------------------------
+
+    private String handleBase64(String[] args) {
+        boolean decode = Arrays.asList(args).contains("-d") || Arrays.asList(args).contains("--decode");
+        StringBuilder data = new StringBuilder();
+        for (int i = 1; i < args.length; i++) {
+            if (args[i].startsWith("-")) continue;
+            data.append(args[i]);
+        }
+        if (data.length() == 0) return "";
+        try {
+            if (decode) {
+                return new String(java.util.Base64.getMimeDecoder().decode(data.toString()),
+                        java.nio.charset.StandardCharsets.UTF_8) + "\r\n";
+            }
+            String encoded = java.util.Base64.getEncoder().encodeToString(
+                    data.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return encoded.replaceAll("(.{76})", "$1\r\n") + "\r\n";
+        } catch (IllegalArgumentException e) {
+            return "base64: invalid input\r\n";
+        }
     }
 }
