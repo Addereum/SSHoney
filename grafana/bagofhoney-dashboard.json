@@ -1,0 +1,133 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "Datasource, das die bagofhoney-Metrics (Port 9100) scraped",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "title": "BagOfHoney - Honeypot Overview",
+  "uid": "bagofhoney-ovw",
+  "tags": ["honeypot", "bagofhoney"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Auth Attempts / min (nach Protokoll)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "sum by (protocol) (rate(bagofhoney_auth_attempts_total[5m])) * 60",
+          "legendFormat": "{{protocol}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Top-Usernames / Passwörter (Logins)",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "rate(bagofhoney_auth_attempts_total[5m]) * 60", "legendFormat": "all" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Commands / min",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "sum by (protocol) (rate(bagofhoney_commands_total[5m])) * 60",
+          "legendFormat": "{{protocol}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Sessions / min",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "sum(rate(bagofhoney_sessions_total[5m])) * 60", "legendFormat": "sessions" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "HTTP + Docker-API Requests / min",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 16, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "rate(bagofhoney_http_requests_total[5m]) * 60", "legendFormat": "http" },
+        { "expr": "rate(bagofhoney_dockerapi_requests_total[5m]) * 60", "legendFormat": "docker-api" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Redis + FTP Commands / min",
+      "type": "timeseries",
+      "gridPos": { "x": 8, "y": 16, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "rate(bagofhoney_redis_commands_total[5m]) * 60", "legendFormat": "redis" },
+        { "expr": "rate(bagofhoney_ftp_commands_total[5m]) * 60", "legendFormat": "ftp" }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Security Events / min (SSRF, Rate-Limit, Uploads)",
+      "type": "timeseries",
+      "gridPos": { "x": 16, "y": 16, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "rate(bagofhoney_ssrf_blocked_total[5m]) * 60", "legendFormat": "ssrf blocked" },
+        { "expr": "rate(bagofhoney_ratelimit_rejections_total[5m]) * 60", "legendFormat": "rate limit" },
+        { "expr": "rate(bagofhoney_uploads_total[5m]) * 60", "legendFormat": "uploads" }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Malware Downloads gesamt",
+      "type": "stat",
+      "gridPos": { "x": 0, "y": 24, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "bagofhoney_malware_downloads_total", "legendFormat": "downloads" }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Session Transcripts gesamt",
+      "type": "stat",
+      "gridPos": { "x": 6, "y": 24, "w": 6, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "bagofhoney_transcripts_total", "legendFormat": "transcripts" }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "TCP / UDP Verbindungen / min",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 24, "w": 12, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        { "expr": "rate(bagofhoney_tcp_connections_total[5m]) * 60", "legendFormat": "tcp" },
+        { "expr": "rate(bagofhoney_udp_connections_total[5m]) * 60", "legendFormat": "udp" }
+      ]
+    }
+  ]
+}

@@ -123,3 +123,18 @@ CREATE INDEX IF NOT EXISTS idx_malware_ts ON malware_downloads (ts);
 CREATE INDEX IF NOT EXISTS idx_malware_sha ON malware_downloads (sha256);
 CREATE INDEX IF NOT EXISTS idx_uploads_ts ON file_uploads (ts);
 CREATE INDEX IF NOT EXISTS idx_uploads_sha ON file_uploads (sha256);
+
+-- SSH public key fingerprints
+ALTER TABLE auth_attempts ADD COLUMN IF NOT EXISTS key_fingerprint TEXT;
+
+-- Full interactive session transcripts (SSH/Telnet)
+CREATE TABLE IF NOT EXISTS session_transcripts (
+    id SERIAL PRIMARY KEY,
+    session_id BIGINT,
+    src_ip INET,
+    protocol TEXT,
+    transcript TEXT,
+    ts TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_transcripts_ts ON session_transcripts (ts);
+CREATE INDEX IF NOT EXISTS idx_transcripts_session ON session_transcripts (session_id);

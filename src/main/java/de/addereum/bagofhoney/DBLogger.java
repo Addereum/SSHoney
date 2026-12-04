@@ -99,6 +99,7 @@ public class DBLogger {
 
     private void loadGeoDbs() {
         try {
+            closeGeoReaders();
             File cityFile = new File("/data/GeoLite2-City.mmdb");
             if (cityFile.exists()) {
                 this.cityDb = new DatabaseReader.Builder(cityFile).build();
@@ -112,6 +113,17 @@ public class DBLogger {
         } catch (Exception e) {
             log.error("Failed to load GeoIP databases: {}", e.getMessage());
         }
+        // Auto-download: if databases are missing/stale and a license key is set,
+        // fetch fresh GeoLite2 files in the background and reload them.
+        de.addereum.bagofhoney.geoip.GeoIpUpdater.schedule(
+                this::loadGeoDbs, cityDb == null || asnDb == null);
+    }
+
+    private void closeGeoReaders() {
+        try { if (cityDb != null) cityDb.close(); } catch (Exception ignored) {}
+        try { if (asnDb != null) asnDb.close(); } catch (Exception ignored) {}
+        cityDb = null;
+        asnDb = null;
     }
 
     public Notifier getNotifier() {
@@ -204,23 +216,32 @@ public class DBLogger {
 
     public void logAuthAttempt(String protocol, String clientIp, int clientPort,
                                String username, String password, String banner, long sessionId) {
+        logAuthAttempt(protocol, clientIp, clientPort, username, password, banner, sessionId, null);
+    }
+
+    public void logAuthAttempt(String protocol, String clientIp, int clientPort,
+                               String username, String password, String banner, long sessionId, String keyFingerprint) {
         String u = LogSanitizer.cleanTruncate(username, 64);
         String p = LogSanitizer.cleanTruncate(password, 128);
         String b = LogSanitizer.cleanTruncate(banner, 200);
-        String fullText = String.format("USER='%s' PASS='%s' BANNER='%s'", u, p, b);
+        String kf = LogSanitizer.cleanTruncate(keyFingerprint, 128);
+        String fullText = String.format("USER='%s' PASS='%s' BANNER='%s'%s", u, p, b,
+                kf.isEmpty() ? "" : " KEY='" + kf + "'");
         GeoInfo geo = lookupGeo(clientIp);
 
-        log.info("{} auth attempt from {}:{} user='{}' pass='{}' banner='{}' [{}, {}]",
-                protocol, LogSanitizer.clean(clientIp), clientPort, u, p, b, geo.country, geo.isp);
+        log.info("{} auth attempt from {}:{} user='{}' pass='{}' banner='{}'{} [{}, {}]",
+                protocol, LogSanitizer.clean(clientIp), clientPort, u, p, b,
+                kf.isEmpty() ? "" : " key='" + kf + "'", geo.country, geo.isp);
 
-        notifier.addAlert(String.format("🔐 [%s AUTH] %s:%d - User: '%s' Pass: '%s' (%s, %s)",
-                protocol, LogSanitizer.clean(clientIp), clientPort, u, p, geo.country, geo.isp));
-        Metrics.inc("bagofhoney_auth_attempts_total");
+        notifier.addAlert(String.format("🔐 [%s AUTH] %s:%d - User: '%s' Pass: '%s'%s (%s, %s)",
+                protocol, LogSanitizer.clean(clientIp), clientPort, u, p,
+                kf.isEmpty() ? "" : " Key: " + kf, geo.country, geo.isp));
+        Metrics.inc("bagofhoney_auth_attempts_total", "protocol", protocol);
 
         executeWithRetry("auth_attempts", c -> {
             try (PreparedStatement ps = c.prepareStatement(
-                    "INSERT INTO auth_attempts(src_ip, src_port, username, password, client_banner, fulltext, protocol, country, city, isp, session_id) "
-                  + "VALUES (?::inet,?,?,?,?,?,?,?,?,?,?)")) {
+                    "INSERT INTO auth_attempts(src_ip, src_port, username, password, client_banner, fulltext, protocol, country, city, isp, session_id, key_fingerprint) "
+                  + "VALUES (?::inet,?,?,?,?,?,?,?,?,?,?,?)")) {
                 ps.setString(1, clientIp);
                 ps.setInt(2, clientPort);
                 ps.setString(3, u);
@@ -232,10 +253,31 @@ public class DBLogger {
                 ps.setString(9, geo.city);
                 ps.setString(10, geo.isp);
                 ps.setLong(11, sessionId);
+                ps.setString(12, kf);
                 ps.executeUpdate();
             }
             return null;
         });
+    }
+
+    /** Full interactive session transcript (commands + outputs), capped in size. */
+    public void logTranscript(long sessionId, String clientIp, String protocol, String transcript) {
+        if (sessionId <= 0 || transcript == null || transcript.isBlank()) return;
+        String t = LogSanitizer.clean(transcript);
+        if (t.length() > 512_000) t = t.substring(t.length() - 512_000); // keep the tail
+        final String text = t;
+        executeWithRetry("session_transcripts", c -> {
+            try (PreparedStatement ps = c.prepareStatement(
+                    "INSERT INTO session_transcripts(session_id, src_ip, protocol, transcript) VALUES (?,?,?,?)")) {
+                ps.setLong(1, sessionId);
+                ps.setString(2, clientIp);
+                ps.setString(3, protocol);
+                ps.setString(4, text);
+                ps.executeUpdate();
+            }
+            return null;
+        });
+        Metrics.inc("bagofhoney_transcripts_total", "protocol", protocol);
     }
 
     // ------------------------------------------------------------------
@@ -245,7 +287,7 @@ public class DBLogger {
     public void logSshCommand(String protocol, String clientIp, int clientPort, String command, long sessionId) {
         String cmd = LogSanitizer.cleanTruncate(command, MAX_CMD_LEN);
         log.info("[{} CMD] {}:{} -> '{}'", protocol, LogSanitizer.clean(clientIp), clientPort, cmd);
-        Metrics.inc("bagofhoney_commands_total");
+        Metrics.inc("bagofhoney_commands_total", "protocol", protocol);
         GeoInfo geo = lookupGeo(clientIp);
 
         executeWithRetry("ssh_commands", c -> {

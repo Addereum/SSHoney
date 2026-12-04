@@ -27,7 +27,7 @@ USER honey
 
 COPY --from=build /workspace/target/bagofhoney-1.0-SNAPSHOT-shaded.jar /app/app.jar
 
-EXPOSE 2222/tcp 2323/tcp 8081/tcp 9100/tcp 4000/udp 5000/tcp
+EXPOSE 2222/tcp 2323/tcp 8080/tcp 8081/tcp 9100/tcp 4000/udp 5000/tcp 6379/tcp 2121/tcp 2375/tcp 21000-21010/tcp
 ENV JAVA_OPTS=""
 
 ENTRYPOINT ["sh","-c","exec java $JAVA_OPTS -jar /app/app.jar"]

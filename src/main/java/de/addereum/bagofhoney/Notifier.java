@@ -20,6 +20,8 @@ public class Notifier {
     private static final Logger log = LoggerFactory.getLogger(Notifier.class);
     private final String webhookUrl;
     private final boolean enabled;
+    private final boolean telegram;
+    private final String telegramChatId;
     private final List<String> pendingAlerts = new ArrayList<>();
     private final Lock lock = new ReentrantLock();
     private final ScheduledExecutorService scheduler;
@@ -28,6 +30,9 @@ public class Notifier {
     public Notifier() {
         this.webhookUrl = System.getenv("HONEY_WEBHOOK_URL");
         this.enabled = "true".equalsIgnoreCase(System.getenv("HONEY_WEBHOOK_ENABLE")) && webhookUrl != null && !webhookUrl.isEmpty();
+        // Telegram mode: same webhook env, but points at api.telegram.org -> send chat messages
+        this.telegram = enabled && webhookUrl.contains("api.telegram.org");
+        this.telegramChatId = System.getenv("HONEY_TELEGRAM_CHAT_ID");
 
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
@@ -91,6 +96,27 @@ public class Notifier {
                 content.append("- ").append(alert).append("\n");
             }
 
+            // Telegram: POST {chat_id, text} instead of Discord {content}
+            if (telegram) {
+                if (telegramChatId == null || telegramChatId.isBlank()) {
+                    log.error("Telegram webhook detected but HONEY_TELEGRAM_CHAT_ID is not set - dropping {} alert(s).", toSend.size());
+                    return;
+                }
+                String escaped = escapeHtml(content.toString());
+                String json = "{\"chat_id\": \"" + escapeJson(telegramChatId) + "\", \"text\": \"" + escaped + "\", \"parse_mode\": \"HTML\"}";
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create(webhookUrl))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(json))
+                        .build();
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() >= 400) {
+                    log.error("Telegram send failed (HTTP {}): {}", response.statusCode(), response.body());
+                }
+                return;
+            }
+
             // Sicher maskieren statt manueller String-Verkettung
             String escapedContent = escapeJson(content.toString());
             String json = "{\"content\": \"" + escapedContent + "\"}";
@@ -138,6 +164,23 @@ public class Notifier {
             }
         }
         return sb.toString();
+    }
+
+    // HTML-Escaping fuer Telegram parse_mode=HTML
+    private String escapeHtml(String input) {
+        if (input == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (char ch : input.toCharArray()) {
+            switch (ch) {
+                case '<':  sb.append("&lt;"); break;
+                case '>':  sb.append("&gt;"); break;
+                case '&':  sb.append("&amp;"); break;
+                default:   sb.append(ch);
+            }
+        }
+        // Discord-Markdown-Cues entfernen, damit sie in Telegram nicht als Text landen
+        String out = sb.toString().replace("**", "");
+        return escapeJson(out);
     }
 
     public void stop() {

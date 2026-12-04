@@ -90,6 +90,20 @@ public class SSHHoney {
             return true;
         });
 
+        // Public key auth: accept any key (honeypot), but log the key fingerprint
+        // so returning attackers / bot herders can be tracked across sessions.
+        sshd.setPublickeyAuthenticator((username, key, session) -> {
+            if (!tryGuardSession(session)) {
+                return false;
+            }
+            String fp = null;
+            try {
+                fp = org.apache.sshd.common.config.keys.KeyUtils.getFingerPrint(key);
+            } catch (Exception ignored) {}
+            logAuthAttemptFp(session, username, fp);
+            return true;
+        });
+
         sshd.setKeyboardInteractiveAuthenticator(new KeyboardInteractiveAuthenticator() {
             @Override
             public InteractiveChallenge generateChallenge(ServerSession session, String username, String lang, String submethods) {
@@ -167,6 +181,10 @@ public class SSHHoney {
         dbLogger.logAuthAttempt("SSH", clientIp(session), clientPort(session), username, password, session.getClientVersion());
     }
 
+    private void logAuthAttemptFp(ServerSession session, String username, String keyFingerprint) {
+        dbLogger.logAuthAttempt("SSH", clientIp(session), clientPort(session), username, "(publickey)", session.getClientVersion(), 0, keyFingerprint);
+    }
+
     private static class FakeShellCommand implements Command, CommandLifecycle {
         private final ExecutorService exec;
         private final DBLogger dbLogger;
@@ -194,6 +212,8 @@ public class SSHHoney {
             exec.submit(() -> {
                 long sessionId = 0;
                 int cmdCount = 0;
+                final String sessIp = clientIp(session);
+                final StringBuilder transcript = new StringBuilder();
                 try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8), true)) {
                     String clientIp = clientIp(session);
                     int clientPort = clientPort(session);
@@ -281,13 +301,19 @@ public class SSHHoney {
 
                             if (!cmdLine.isEmpty()) {
                                 cmdCount++;
+                                transcript.append(getPrompt(shellCtx)).append(cmdLine).append('\n');
                                 if (cmdLine.equals("history")) {
                                     dbLogger.logSshCommand("SSH", shellCtx.getClientIp(), shellCtx.getClientPort(), cmdLine, sessionId);
                                     for (int i = 0; i < history.size(); i++) {
                                         pw.print(String.format(" %4d  %s\r\n", i + 1, LogSanitizer.clean(history.get(i))));
                                     }
                                 } else {
-                                    pw.print(dispatcher.execute(cmdLine, shellCtx));
+                                    String outStr = dispatcher.execute(cmdLine, shellCtx);
+                                    transcript.append(outStr);
+                                    pw.print(outStr);
+                                }
+                                if (transcript.length() > 1_000_000) {
+                                    transcript.delete(0, transcript.length() - 512_000);
                                 }
                             }
 
@@ -326,6 +352,9 @@ public class SSHHoney {
                     log.debug("shell IO end: {}", e.toString());
                 } finally {
                     cancelSessionTimer();
+                    try {
+                        dbLogger.logTranscript(sessionId, sessIp, "SSH", transcript.toString());
+                    } catch (Exception ignored) {}
                     dbLogger.endSession(sessionId, cmdCount);
                     if (cb != null) cb.onExit(0);
                 }

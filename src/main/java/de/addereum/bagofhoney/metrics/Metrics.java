@@ -25,6 +25,18 @@ public final class Metrics {
         COUNTERS.computeIfAbsent(name, k -> new LongAdder()).increment();
     }
 
+    /**
+     * Increment a counter with a single label, e.g.
+     * inc("bagofhoney_commands_total", "protocol", "SSH") -> series
+     * bagofhoney_commands_total{protocol="SSH"}.
+     */
+    public static synchronized void inc(String name, String labelName, String labelValue) {
+        String safe = labelValue == null ? "unknown"
+                : labelValue.replaceAll("[^A-Za-z0-9_-]", "_");
+        String key = name + "{" + labelName + "=\"" + safe + "\"}";
+        COUNTERS.computeIfAbsent(key, k -> new LongAdder()).increment();
+    }
+
     public static long value(String name) {
         LongAdder a = COUNTERS.get(name);
         return a == null ? 0 : a.sum();
@@ -68,11 +80,12 @@ public final class Metrics {
         }
     }
 
-    static String render() {
+    public static String render() {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, LongAdder> e : COUNTERS.entrySet()) {
             String name = e.getKey();
-            sb.append("# TYPE ").append(name).append(" counter\n");
+            String base = name.contains("{") ? name.substring(0, name.indexOf('{')) : name;
+            sb.append("# TYPE ").append(base).append(" counter\n");
             sb.append(name).append(' ').append(e.getValue().sum()).append('\n');
         }
         return sb.toString();

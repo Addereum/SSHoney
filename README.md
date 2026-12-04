@@ -35,16 +35,14 @@ docker-compose up -d --build
 ### 🌍 Enabling GeoIP & ASN (Optional but Recommended)
 Due to licensing restrictions, the MaxMind GeoIP databases cannot be bundled with the project. To enable GeoIP lookup (Country, City, ISP):
 1. Create a free account at [MaxMind](https://www.maxmind.com/en/geolite2/signup).
-2. Download the **GeoLite2 City** and **GeoLite2 ASN** databases (`.mmdb` format).
-3. Place both files directly into the `data/` folder of this project:
-   - `data/GeoLite2-City.mmdb`
-   - `data/GeoLite2-ASN.mmdb`
-4. Restart your Docker container. If the files are present, IP lookups will work automatically. If they are missing, the GeoIP database columns will simply remain empty.
+2. Set `MAXMIND_LICENSE_KEY` in your `.env` — the honeypot then **auto-downloads** GeoLite2-City + GeoLite2-ASN into `data/` and refreshes them weekly. (Alternative: manually place `data/GeoLite2-City.mmdb` and `data/GeoLite2-ASN.mmdb` and restart.)
+3. Restart your Docker container. If the files are present, IP lookups will work automatically. If they are missing, the GeoIP database columns will simply remain empty.
 
 ### 🔔 Enabling Webhooks
 You can receive push notifications to your Discord or Telegram.
 1. Copy `.env.example` to `.env` and set your values there (never commit `.env`).
 2. Set `HONEY_WEBHOOK_ENABLE=true` and your `HONEY_WEBHOOK_URL`.
+3. **Telegram**: point `HONEY_WEBHOOK_URL` at the Telegram Bot API sendMessage URL (`https://api.telegram.org/bot<TOKEN>/sendMessage`) and set `HONEY_TELEGRAM_CHAT_ID` — the format is detected automatically.
 Alerts are batched (default 3 minutes) to prevent spam and rate-limits.
 
 ### ⚙️ Tuning & Hardening (Environment Variables)
@@ -115,10 +113,24 @@ Once the containers are running, you can visually inspect all attacker logs with
 ## 🛠 Architecture & Ports
 
 The application opens and listens to the following fake services by default:
-- **`2222`** -> Fake SSH Server (traps auth credentials & interactive shell commands)
+- **`2222`** -> Fake SSH Server (traps auth credentials, public-key fingerprints & interactive shell commands)
 - **`2323`** -> Fake Telnet Server (simulates legacy IoT brute-force targets)
+- **`8081`** -> Fake HTTP server (admin panels, `.env`, juicy paths)
+- **`6379`** -> Fake Redis (RESP protocol; traps `CONFIG SET dir`, `SLAVEOF`, `EVAL`, malicious `MODULE LOAD`)
+- **`2121`** -> Fake FTP (login creds, `STOR` upload capture; PASV ports `21000-21010`)
+- **`2375`** -> Fake Docker Engine API (unauthenticated; alerts on privileged container requests)
 - **`4000`** -> Fake UDP honeypot
 - **`5000`** -> Fake TCP honeypot
+
+### 📝 Session Transcripts & Key Fingerprints
+Every interactive SSH/Telnet session is recorded as a full transcript (commands + fake outputs) into the `session_transcripts` table. SSH public-key login attempts are logged with the key's SHA-256 fingerprint (`key_fingerprint` in `auth_attempts`), so you can track the same attacker key across sessions. Upgrade existing databases with:
+
+```bash
+docker exec -i bagofhoney-db psql -U honey -d honey < db/init/002_upgrade.sql
+```
+
+### 📈 Grafana Dashboard
+A ready-made dashboard is included: import `grafana/bagofhoney-dashboard.json` into your Grafana instance (Dashboards → Import → upload file → select your Prometheus datasource). It charts auth attempts, commands, sessions, HTTP/Docker/Redis/FTP traffic, SSRF blocks and malware downloads. Point your Prometheus scrape config at the honeypot's `METRICS_PORT` (`/metrics`).
 
 *Security Notice: The underlying PostgreSQL database and the Adminer web panel are **only bound to `localhost` (127.0.0.1)** to safely prevent the public internet from accessing your backend infrastructure!*
 

@@ -105,6 +105,7 @@ public class TelnetHoney {
             CommandDispatcher dispatcher = new CommandDispatcher(dbLogger, malwareFetcher, "TELNET");
             dispatcher.setSessionId(sessionId);
 
+            final StringBuilder transcript = new StringBuilder();
             try {
                 while (running) {
                     writer.print(getPrompt(shellCtx));
@@ -117,6 +118,7 @@ public class TelnetHoney {
                     if (cmd.isEmpty()) continue;
 
                     cmdCount++;
+                    transcript.append(getPrompt(shellCtx)).append(cmd).append('\n');
 
                     if (cmd.equalsIgnoreCase("exit") || cmd.equalsIgnoreCase("logout") || cmd.equalsIgnoreCase("quit")) {
                         writer.print("logout\r\n");
@@ -124,9 +126,17 @@ public class TelnetHoney {
                         break;
                     }
 
-                    writer.print(dispatcher.execute(cmd, shellCtx));
+                    String outStr = dispatcher.execute(cmd, shellCtx);
+                    transcript.append(outStr);
+                    writer.print(outStr);
+                    if (transcript.length() > 1_000_000) {
+                        transcript.delete(0, transcript.length() - 512_000);
+                    }
                 }
             } finally {
+                try {
+                    dbLogger.logTranscript(sessionId, clientIp, "TELNET", transcript.toString());
+                } catch (Exception ignored) {}
                 dbLogger.endSession(sessionId, cmdCount);
             }
 

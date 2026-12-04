@@ -56,6 +56,24 @@ public class App implements Runnable {
     @Option(names = {"--metrics-port"}, description = "Prometheus metrics port (0 = off)", defaultValue = "${env:METRICS_PORT:-9100}")
     private int metricsPort;
 
+    @Option(names = {"--no-redis"}, description = "Disable Redis honeypot")
+    private boolean disableRedis;
+
+    @Option(names = {"--no-ftp"}, description = "Disable FTP honeypot")
+    private boolean disableFtp;
+
+    @Option(names = {"--no-docker-api"}, description = "Disable Docker API honeypot")
+    private boolean disableDockerApi;
+
+    @Option(names = {"--redis-port"}, description = "Redis honeypot port (0 = off)", defaultValue = "${env:REDIS_PORT:-6379}")
+    private int redisPort;
+
+    @Option(names = {"--ftp-port"}, description = "FTP honeypot port (0 = off)", defaultValue = "${env:FTP_PORT:-2121}")
+    private int ftpPort;
+
+    @Option(names = {"--docker-api-port"}, description = "Docker API honeypot port (0 = off)", defaultValue = "${env:DOCKER_API_PORT:-2375}")
+    private int dockerApiPort;
+
     public static void main(String[] args) {
         int exitCode = new CommandLine(new App()).execute(args);
         System.exit(exitCode);
@@ -93,6 +111,39 @@ public class App implements Runnable {
                     http.start(httpPort);
                 } catch (Exception e) {
                     log.error("HTTP honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableRedis && redisPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting Redis honeypot on port {}", redisPort);
+                    new de.addereum.bagofhoney.redis.RedisHoney(dbLogger, guard).start(redisPort);
+                } catch (Exception e) {
+                    log.error("Redis honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableFtp && ftpPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting FTP honeypot on port {}", ftpPort);
+                    new de.addereum.bagofhoney.ftp.FtpHoney(dbLogger, guard).start(ftpPort);
+                } catch (Exception e) {
+                    log.error("FTP honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableDockerApi && dockerApiPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting Docker API honeypot on port {}", dockerApiPort);
+                    new de.addereum.bagofhoney.http.DockerApiHoney(dbLogger, guard).start(dockerApiPort);
+                } catch (Exception e) {
+                    log.error("Docker API honeypot error", e);
                 }
             });
         }
