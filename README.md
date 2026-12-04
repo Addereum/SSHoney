@@ -59,6 +59,24 @@ Alerts are batched (default 3 minutes) to prevent spam and rate-limits.
 
 > Note: the HTTP honeypot lives on port **8081** so it does not collide with the Adminer panel on 8080.
 
+### 💾 Backups
+Dump the whole database (including malware blobs) with the bundled script:
+```bash
+./scripts/backup.sh /var/backups/bagofhoney
+```
+Run it via cron for automatic daily backups:
+```bash
+0 4 * * * /opt/bagofhoney/scripts/backup.sh /var/backups/bagofhoney >> /var/log/bagofhoney-backup.log 2>&1
+```
+Set `HONEY_BACKUP_PASSPHRASE` to AES-256-encrypt the archive, and `HONEY_BACKUP_KEEP_DAYS` (default 14) for backup retention. Each archive gets a `.sha256` checksum.
+
+Restore:
+```bash
+gunzip -c bagofhoney-YYYYmmdd-HHMMSS.sql.gz | docker exec -i bagofhoney-db psql -U honey -d honey
+```
+
+Manual export via Adminer: open `http://localhost:8080`, log in, choose your table/DB → **Export** → format `SQL` + compression `gzip`. (Interactive, not suitable for automation — use the script instead.)
+
 ### 🔄 Upgrading an existing installation
 The DB schema is created automatically on fresh volumes. If you already have data, apply the idempotent migration once:
 ```bash
