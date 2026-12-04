@@ -2,7 +2,10 @@
 # BagOfHoney database backup
 #
 # Usage:
-#   ./scripts/backup.sh [BACKUP_DIR]
+#   ./scripts/backup.sh [BACKUP_DIR] [--no-blobs]
+#
+#     --no-blobs   skip malware_downloads + file_uploads (fast meta-only backup;
+#                  blobs should be backed up separately, they are the slow part)
 #
 # Environment (optional):
 #   BAGOFHONEY_DB_CONTAINER  DB container name        (default: bagofhoney-db)
@@ -19,19 +22,39 @@
 
 set -euo pipefail
 
-BACKUP_DIR="${1:-/var/backups/bagofhoney}"
+BACKUP_DIR="/var/backups/bagofhoney"
+NO_BLOBS=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --no-blobs) NO_BLOBS=1 ;;
+        *) BACKUP_DIR="$arg" ;;
+    esac
+done
+
 CONTAINER="${BAGOFHONEY_DB_CONTAINER:-bagofhoney-db}"
 DB_USER="${HONEY_DB_USER:-honey}"
 DB_NAME="${HONEY_DB_NAME:-honey}"
 KEEP_DAYS="${HONEY_BACKUP_KEEP_DAYS:-14}"
 PASSPHRASE="${HONEY_BACKUP_PASSPHRASE:-}"
 
+# Use pigz (parallel gzip) if available, otherwise plain gzip
+GZIP_CMD="gzip"
+command -v pigz >/dev/null 2>&1 && GZIP_CMD="pigz -p 4"
+
 mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-FILE="$BACKUP_DIR/bagofhoney-$STAMP.sql.gz"
+SUFFIX=""
+DUMP_ARGS=(pg_dump -U "$DB_USER" -d "$DB_NAME" --no-owner)
 
-# Dump incl. malware blobs (BYTEA is plain table data, comes along)
-docker exec "$CONTAINER" pg_dump -U "$DB_USER" -d "$DB_NAME" --no-owner | gzip > "$FILE"
+if [[ "$NO_BLOBS" == "1" ]]; then
+    DUMP_ARGS+=(--exclude-table=malware_downloads --exclude-table=file_uploads)
+    SUFFIX="-metabackup"
+fi
+
+FILE="$BACKUP_DIR/bagofhoney-$STAMP$SUFFIX.sql.gz"
+
+docker exec "$CONTAINER" "${DUMP_ARGS[@]}" | $GZIP_CMD > "$FILE"
 
 if [[ -n "$PASSPHRASE" ]]; then
     openssl enc -aes-256-cbc -pbkdf2 -salt -in "$FILE" -out "$FILE.enc" -pass pass:"$PASSPHRASE"
