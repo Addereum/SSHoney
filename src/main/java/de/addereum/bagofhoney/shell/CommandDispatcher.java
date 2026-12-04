@@ -19,6 +19,7 @@ public class CommandDispatcher {
     private final DBLogger dbLogger;
     private final MalwareFetcher malwareFetcher;
     private final String protocol;
+    private volatile long sessionId = 0;
 
     public CommandDispatcher(DBLogger dbLogger, MalwareFetcher malwareFetcher, String protocol) {
         this.dbLogger = dbLogger;
@@ -26,15 +27,22 @@ public class CommandDispatcher {
         this.protocol = protocol;
     }
 
+    /** Correlates all logged commands with one interactive session. */
+    public void setSessionId(long id) {
+        this.sessionId = id;
+    }
+
     public String execute(String inputLine, ShellContext ctx) {
         String line = inputLine.trim();
         if (line.isEmpty()) return "";
 
         // Log the command to the database
-        dbLogger.logSshCommand(protocol, ctx.getClientIp(), ctx.getClientPort(), line);
+        if (dbLogger != null) {
+            dbLogger.logSshCommand(protocol, ctx.getClientIp(), ctx.getClientPort(), line, sessionId);
+        }
 
         // Fetch malware for wget/curl
-        if (line.startsWith("wget ") || line.startsWith("curl ")) {
+        if (malwareFetcher != null && (line.startsWith("wget ") || line.startsWith("curl "))) {
             String url = extractUrl(line);
             if (url != null) {
                 malwareFetcher.fetchAsync(url, ctx.getClientIp());
