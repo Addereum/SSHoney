@@ -77,6 +77,17 @@ gunzip -c bagofhoney-YYYYmmdd-HHMMSS.sql.gz | docker exec -i bagofhoney-db psql 
 
 Manual export via Adminer: open `http://localhost:8080`, log in, choose your table/DB → **Export** → format `SQL` + compression `gzip`. (Interactive, not suitable for automation — use the script instead.)
 
+### 🦠 Malware-Blobs archivieren (DB klein halten)
+Downloaded malware blobs live in the DB and make full backups slow. Use
+`scripts/export_malware.sh` to move them to disk (sha256-named files under
+`/data/malware/`), then drop the rows:
+```bash
+./scripts/export_malware.sh /data/malware --delete
+docker exec bagofhoney-db psql -U honey -d honey -c 'VACUUM FULL malware_downloads;'
+```
+Afterwards full backups are fast again, and `/data/malware/` can be
+rsynced/backed up like any other directory.
+
 ### 🔄 Upgrading an existing installation
 The DB schema is created automatically on fresh volumes. If you already have data, apply the idempotent migration once:
 ```bash
