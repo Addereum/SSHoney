@@ -154,3 +154,18 @@ class ProtocolRealismTest {
         assertFalse(NoiseFilter.looksLikeTls(new byte[]{0x16, 0x02, 0x01, 0x00}));
     }
 }
+
+class GreetingLengthTest {
+    @org.junit.jupiter.api.Test
+    void mysqlGreetingPacketLengthIsConsistent() throws Exception {
+        java.lang.reflect.Method m = MysqlHoney.class.getDeclaredMethod("buildGreeting");
+        m.setAccessible(true);
+        byte[] pkt = (byte[]) m.invoke(null);
+        int declared = (pkt[0] & 0xFF) | ((pkt[1] & 0xFF) << 8) | ((pkt[2] & 0xFF) << 16);
+        assertEquals(pkt.length - 4, declared, "greeting header length must match payload");
+        assertEquals(0x0A, pkt[4], "protocol version 10");
+        // server version NUL-terminated within payload
+        String payload = new String(pkt, 5, declared - 1, StandardCharsets.UTF_8);
+        assertTrue(payload.startsWith("8.0.36\u0000"));
+    }
+}

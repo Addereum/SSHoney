@@ -182,31 +182,38 @@ public class MysqlHoney {
     }
 
     private static byte[] buildGreeting() {
-        // protocol version + server version + NUL + 4 thread id + 8 auth data + filler + caps ...
+        // Build the payload first, then wrap it in the 3-byte length + sequence header
         String version = "8.0.36";
         byte[] ver = version.getBytes(StandardCharsets.UTF_8);
-        byte[] authData = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8);
-        int caps1 = 0x0A | 0x0800 | 0x8000;          // LONG_PASSWORD, PROTOCOL_41, SECURE_CONNECTION
-        int caps2 = 0x0002;                           // PLUGIN_AUTH in high bytes
-        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        byte[] authData = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8); // 20 bytes
+        String plugin = "caching_sha2_password";
+
+        java.io.ByteArrayOutputStream payload = new java.io.ByteArrayOutputStream();
         try {
-            writeIntLE3(b, ver.length + 1 + 4 + 8 + 1 + 13 + 2 + 1 + 10 + 1 + 1 + 21 + "caching_sha2_password".length() + 1);
-            b.write(0x0A);                                  // protocol 10
-            b.write(ver); b.write(0);
-            b.write(1); b.write(0); b.write(0); b.write(0); // thread id
-            b.write(authData, 0, 8);
-            b.write(0);                                     // filler
-            b.write(caps1 & 0xFF); b.write((caps1 >> 8) & 0xFF);
-            b.write(0x21);                                  // charset utf8_general_ci
-            b.write(0x02); b.write(0x00);                   // status flags
-            b.write(caps2 & 0xFF); b.write((caps2 >> 8) & 0xFF);
-            b.write(21);                                    // auth plugin data len
-            b.write(new byte[10]);                          // reserved
-            b.write(authData, 8, 12);                       // auth data part 2
-            b.write(0);
-            b.write("caching_sha2_password".getBytes(StandardCharsets.UTF_8)); b.write(0);
+            payload.write(0x0A);                            // protocol 10
+            payload.write(ver); payload.write(0);
+            payload.write(1); payload.write(0); payload.write(0); payload.write(0); // thread id
+            payload.write(authData, 0, 8);                  // auth data part 1
+            payload.write(0);                               // filler
+            payload.write(0x0D); payload.write(0xA2);       // caps1: LONG_PASSWORD|PROTOCOL_41|TRANSACTIONS|SECURE_CONNECTION
+            payload.write(0x21);                            // charset utf8_general_ci
+            payload.write(0x02); payload.write(0x00);       // status flags
+            payload.write(0x00); payload.write(0x08);       // caps2: PLUGIN_AUTH
+            payload.write(21);                              // auth plugin data len
+            payload.write(new byte[10]);                    // reserved
+            payload.write(authData, 8, 12);                 // auth data part 2
+            payload.write(0);
+            payload.write(plugin.getBytes(StandardCharsets.UTF_8)); payload.write(0);
         } catch (IOException ignored) {}
-        return b.toByteArray();
+
+        byte[] body = payload.toByteArray();
+        byte[] pkt = new byte[4 + body.length];
+        pkt[0] = (byte) (body.length & 0xFF);
+        pkt[1] = (byte) ((body.length >> 8) & 0xFF);
+        pkt[2] = (byte) ((body.length >> 16) & 0xFF);
+        pkt[3] = 0; // sequence id 0
+        System.arraycopy(body, 0, pkt, 4, body.length);
+        return pkt;
     }
 
     private static byte[] buildAuthSwitch() {
@@ -225,9 +232,4 @@ public class MysqlHoney {
         return pkt;
     }
 
-    private static void writeIntLE3(java.io.ByteArrayOutputStream b, int v) {
-        b.write(v & 0xFF);
-        b.write((v >> 8) & 0xFF);
-        b.write((v >> 16) & 0xFF);
-    }
 }
