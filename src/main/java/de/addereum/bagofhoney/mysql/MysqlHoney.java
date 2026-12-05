@@ -98,17 +98,7 @@ public class MysqlHoney {
             }
 
             // Access denied for user (err code 1045)
-            String msg = "Access denied for user '" + sanitize(user) + "'@'%' (using password: YES)";
-            byte[] err = new byte[3 + 2 + 1 + msg.length()];
-            err[0] = (byte) (3 + 1 + msg.length());
-            err[1] = 0; err[2] = 0; // seq 0
-            err[3] = (byte) 0xFF;   // ERR packet
-            err[4] = 0x15;          // error code 1045
-            err[5] = 0x04;
-            err[6] = '#';
-            System.arraycopy("28000".getBytes(StandardCharsets.UTF_8), 0, err, 7, 5);
-            System.arraycopy(msg.getBytes(StandardCharsets.UTF_8), 0, err, 12, msg.length());
-            out.write(err);
+            out.write(buildAccessDenied(user));
             out.flush();
         } catch (Exception e) {
             log.debug("MySQL client error {}: {}", LogSanitizer.clean(ip), e.getMessage());
@@ -179,6 +169,31 @@ public class MysqlHoney {
 
     private static String sanitize(String s) {
         return s.replaceAll("[^A-Za-z0-9_.@-]", "_");
+    }
+
+    /**
+     * Builds a protocol-41 ERR packet: "Access denied for user '...'@'%' (using password: YES)".
+     * Layout: [3-byte LE payload length][seq 2] [0xFF][err code 1045 LE]['#']["28000"][message].
+     */
+    public static byte[] buildAccessDenied(String user) {
+        String safeUser = sanitize(user == null ? "" : user);
+        String msg = "Access denied for user '" + safeUser + "'@'%' (using password: YES)";
+        byte[] msgBytes = msg.getBytes(StandardCharsets.UTF_8);
+        int payloadLen = 1 + 2 + 1 + 5 + msgBytes.length;
+        byte[] pkt = new byte[4 + payloadLen];
+        pkt[0] = (byte) (payloadLen & 0xFF);
+        pkt[1] = (byte) ((payloadLen >> 8) & 0xFF);
+        pkt[2] = (byte) ((payloadLen >> 16) & 0xFF);
+        pkt[3] = 2;              // sequence id: greeting=0, client response=1, server reply=2
+        int off = 4;
+        pkt[off++] = (byte) 0xFF;        // ERR packet
+        pkt[off++] = 0x15;               // error code 1045 (LE)
+        pkt[off++] = 0x04;
+        pkt[off++] = '#';                // SQL state marker
+        System.arraycopy("28000".getBytes(StandardCharsets.UTF_8), 0, pkt, off, 5);
+        off += 5;
+        System.arraycopy(msgBytes, 0, pkt, off, msgBytes.length);
+        return pkt;
     }
 
     private static byte[] buildGreeting() {

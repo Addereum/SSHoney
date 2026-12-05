@@ -168,4 +168,86 @@ class GreetingLengthTest {
         String payload = new String(pkt, 5, declared - 1, StandardCharsets.UTF_8);
         assertTrue(payload.startsWith("8.0.36\u0000"));
     }
+
+    @org.junit.jupiter.api.Test
+    void accessDeniedPacketIsWellFormed() {
+        byte[] pkt = MysqlHoney.buildAccessDenied("admin");
+        int declared = (pkt[0] & 0xFF) | ((pkt[1] & 0xFF) << 8) | ((pkt[2] & 0xFF) << 16);
+        assertEquals(pkt.length - 4, declared, "ERR header length must match payload");
+        assertEquals(0xFF, pkt[4] & 0xFF, "packet type ERR");
+        assertEquals(0x15, pkt[5] & 0xFF, "error code 1045 low byte");
+        assertEquals(0x04, pkt[6], "error code 1045 high byte");
+        assertEquals('#', pkt[7], "SQL state marker");
+        assertEquals("28000", new String(pkt, 8, 5, StandardCharsets.UTF_8));
+        String msg = new String(pkt, 13, declared - 9, StandardCharsets.UTF_8);
+        assertEquals("Access denied for user 'admin'@'%' (using password: YES)", msg);
+    }
+
+    @org.junit.jupiter.api.Test
+    void accessDeniedSurvivesHostileUsernames() {
+        for (String user : new String[]{"", null, "a".repeat(200), "ro'ot--;\u0000x", "ümläüt"}) {
+            byte[] pkt = MysqlHoney.buildAccessDenied(user);
+            int declared = (pkt[0] & 0xFF) | ((pkt[1] & 0xFF) << 8) | ((pkt[2] & 0xFF) << 16);
+            assertEquals(pkt.length - 4, declared, "ERR length must stay consistent for user=" + user);
+            assertEquals(0xFF, pkt[4] & 0xFF);
+        }
+    }
+
+    /** Full handshake over a real socket: greeting -> handshake response -> ERR (regression for the
+     *  connection-close-without-reply bug that mariadb clients reported as "Error in server handshake"). */
+    @org.junit.jupiter.api.Test
+    void mysqlHandshakeEndsWithErrPacket() throws Exception {
+        de.addereum.bagofhoney.security.ConnectionGuard guard =
+                new de.addereum.bagofhoney.security.ConnectionGuard(3, 200);
+        MysqlHoney honey = new MysqlHoney(null, guard);
+        int port;
+        try (java.net.ServerSocket probe = new java.net.ServerSocket(0)) {
+            port = probe.getLocalPort();
+        }
+        honey.start(port);
+        try {
+            Thread.sleep(300);
+            try (java.net.Socket s = new java.net.Socket("127.0.0.1", port)) {
+                s.setSoTimeout(5000);
+                java.io.InputStream in = s.getInputStream();
+                java.io.OutputStream out = s.getOutputStream();
+                byte[] g = readFull(in, 4);
+                int gLen = (g[0] & 0xFF) | ((g[1] & 0xFF) << 8) | ((g[2] & 0xFF) << 16);
+                readFull(in, gLen); // greeting payload
+                // HandshakeResponse41: caps(PROTOCOL_41|PLUGIN_AUTH|SECURE_CONNECTION), max-packet, charset, reserved
+                java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+                int caps = 0x00080000 | 0x00200000 | 0x00008000;
+                body.write(caps); body.write(caps >> 8); body.write(caps >> 16); body.write(caps >> 24);
+                body.write(0x00); body.write(0x01); body.write(0x00); body.write(0x00);
+                body.write(33);
+                body.write(new byte[23]);
+                body.write("admin".getBytes(StandardCharsets.UTF_8)); body.write(0);
+                body.write(20); body.write(new byte[20]);
+                body.write("mysql_native_password".getBytes(StandardCharsets.UTF_8)); body.write(0);
+                byte[] b = body.toByteArray();
+                out.write(new byte[]{(byte) b.length, 0, 0, 1});
+                out.write(b);
+                out.flush();
+                byte[] r = readFull(in, 4);
+                int rLen = (r[0] & 0xFF) | ((r[1] & 0xFF) << 8) | ((r[2] & 0xFF) << 16);
+                assertTrue(rLen > 0, "server must reply with a packet, not close the connection");
+                byte[] payload = readFull(in, rLen);
+                assertEquals(0xFF, payload[0] & 0xFF, "server must answer the handshake with an ERR packet");
+                assertTrue(new String(payload, StandardCharsets.UTF_8).contains("Access denied"));
+            }
+        } finally {
+            honey.stop();
+        }
+    }
+
+    private static byte[] readFull(java.io.InputStream in, int n) throws IOException {
+        byte[] buf = new byte[n];
+        int got = 0;
+        while (got < n) {
+            int r = in.read(buf, got, n - got);
+            if (r < 0) throw new IOException("connection closed after " + got + "/" + n + " bytes");
+            got += r;
+        }
+        return buf;
+    }
 }
