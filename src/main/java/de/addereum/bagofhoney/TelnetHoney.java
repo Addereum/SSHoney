@@ -117,6 +117,12 @@ public class TelnetHoney {
                     String cmd = line.trim();
                     if (cmd.isEmpty()) continue;
 
+                    // Scanners spraying HTTP/TLS at port 23: log as payload, don't run the shell
+                    if (de.addereum.bagofhoney.security.NoiseFilter.isNoise(cmd)) {
+                        dbLogger.logTcpPayload(clientIp, clientPort, 2323, cmd.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        continue;
+                    }
+
                     cmdCount++;
                     transcript.append(getPrompt(shellCtx)).append(cmd).append('\n');
 

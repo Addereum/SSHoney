@@ -49,6 +49,9 @@ services:
       REDIS_PORT: "6379"
       FTP_PORT: "2121"
       DOCKER_API_PORT: "2375"
+      RDP_PORT: "3389"
+      MYSQL_PORT: "3306"
+      SOCKS_PORT: "1080"
       HONEY_FTP_PASV_MIN: "21000"
       HONEY_FTP_PASV_MAX: "21010"
       HONEY_TELEGRAM_CHAT_ID: "${HONEY_TELEGRAM_CHAT_ID:-}"
@@ -67,6 +70,9 @@ services:
       - "21:2121/tcp"
       - "2375:2375/tcp"
       - "21000-21010:21000-21010/tcp"
+      - "3389:3389/tcp"
+      - "3306:3306/tcp"
+      - "1080:1080/tcp"
     volumes:
       - ./data:/data:rw
     read_only: true            # Container-Filesystem read-only

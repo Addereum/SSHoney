@@ -253,7 +253,8 @@ public class DBLogger {
                 ps.setString(9, geo.city);
                 ps.setString(10, geo.isp);
                 ps.setLong(11, sessionId);
-                ps.setString(12, kf);
+                if (kf.isEmpty()) ps.setNull(12, java.sql.Types.VARCHAR);
+                else ps.setString(12, kf);
                 ps.executeUpdate();
             }
             return null;

@@ -41,6 +41,27 @@ public class CommandDispatcher {
             dbLogger.logSshCommand(protocol, ctx.getClientIp(), ctx.getClientPort(), line, sessionId);
         }
 
+        // Compound commands: ">/var/run/.x&&cd /var/run;>/tmp/.x;/bin/busybox echo -e '\x4b...'"
+        // Split into segments on top-level ; && || (outside quotes) and run them
+        // sequentially, honoring short-circuit semantics like a real shell.
+        StringBuilder result = new StringBuilder();
+        boolean lastOk = true;
+        for (Segment seg : splitCompound(line)) {
+            if (seg.op.equals("&&") && !lastOk) continue;
+            if (seg.op.equals("||") && lastOk) continue;
+            String segLine = stripRedirects(seg.text, ctx);
+            if (segLine.isEmpty()) continue;
+            String out = executeSingle(segLine, ctx);
+            result.append(out);
+            lastOk = !out.contains("command not found") && !out.contains("error executing command");
+        }
+        return result.toString();
+    }
+
+    private String executeSingle(String inputLine, ShellContext ctx) {
+        String line = inputLine.trim();
+        if (line.isEmpty()) return "";
+
         // sudo: strip the prefix and run the inner command (root anyway)
         while (line.startsWith("sudo ")) {
             line = line.substring(5).trim();
@@ -62,6 +83,22 @@ public class CommandDispatcher {
         String[] args = pipeParts[0].split("\\s+");
         String cmd = args[0];
 
+        // busybox multi-call binary: "/bin/busybox echo -e '\x4b\x56...'" -> run the applet
+        if (cmd.equals("busybox") || cmd.endsWith("/busybox")) {
+            if (args.length < 2) {
+                return "BusyBox v1.31.1 () multi-call binary.\r\n"
+                     + "Usage: busybox [function [arguments]...]\r\n";
+            }
+            args = Arrays.copyOfRange(args, 1, args.length);
+            cmd = args[0];
+        } else if (cmd.contains("/") && !cmd.equals("/bin/sh") && !cmd.equals("/bin/bash")) {
+            // Absolute path to a known binary: /bin/echo, /usr/bin/id, /sbin/ifconfig ...
+            String base = cmd.substring(cmd.lastIndexOf('/') + 1);
+            if (!base.isEmpty()) {
+                cmd = base;
+            }
+        }
+
         String output;
         try {
             switch (cmd) {
@@ -74,6 +111,11 @@ public class CommandDispatcher {
                 case "chown": output = cmdChmod(args, ctx); break;
                 case "pwd": output = ctx.getCurrentDir().toString() + "\r\n"; break;
                 case "whoami": output = "root\r\n"; break;
+                case "sh":
+                case "bash":
+                case "ash":
+                    // "subshell": stay in the same fake shell, produce no output
+                    output = ""; break;
                 case "id": output = "uid=0(root) gid=0(root) groups=0(root)\r\n"; break;
                 case "hostname": output = "k8s-worker-5\r\n"; break;
                 case "uname": output = handleUname(args); break;
@@ -304,7 +346,168 @@ public class CommandDispatcher {
 
     private String handleEcho(String[] args) {
         if (args.length < 2) return "\r\n";
-        return String.join(" ", Arrays.copyOfRange(args, 1, args.length)).replace("\"", "") + "\r\n";
+        boolean escape = false;
+        boolean newline = true;
+        int start = 1;
+        while (start < args.length && args[start].matches("^-[neE]+$")) {
+            if (args[start].contains("e")) escape = true;
+            if (args[start].contains("n")) newline = false;
+            start++;
+        }
+        if (start >= args.length) return newline ? "\r\n" : "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < args.length; i++) {
+            if (i > start) sb.append(' ');
+            String arg = stripQuotes(args[i]);
+            if (escape) {
+                decodeEscapes(sb, arg);
+            } else {
+                sb.append(arg);
+            }
+        }
+        sb.append(newline ? "\r\n" : "");
+        return sb.toString();
+    }
+
+    /** Bash strips paired surrounding quotes ('...' or "..."). */
+    static String stripQuotes(String s) {
+        if (s.length() >= 2 && ((s.charAt(0) == '\'' && s.charAt(s.length() - 1) == '\'')
+                || (s.charAt(0) == '"' && s.charAt(s.length() - 1) == '"'))) {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+
+    /** POSIX echo -e escape sequences: \\xHH, \\0NNN, \\n, \\t, \\r, \\\\, \\a, \\b. */
+    static void decodeEscapes(StringBuilder sb, String in) {
+        for (int i = 0; i < in.length(); i++) {
+            char c = in.charAt(i);
+            if (c != '\\' || i + 1 >= in.length()) {
+                sb.append(c);
+                continue;
+            }
+            char n = in.charAt(++i);
+            switch (n) {
+                case 'x':
+                    if (i + 2 < in.length() || (i + 1 < in.length() && isHex(in.charAt(i + 1)))) {
+                        int j = i + 1;
+                        int val = 0;
+                        int digits = 0;
+                        while (j < in.length() && digits < 2 && isHex(in.charAt(j))) {
+                            val = val * 16 + Character.digit(in.charAt(j), 16);
+                            j++;
+                            digits++;
+                        }
+                        if (digits > 0) {
+                            sb.append((char) val);
+                            i = j - 1;
+                        } else {
+                            sb.append('\\').append('x');
+                        }
+                    } else {
+                        sb.append('\\').append('x');
+                    }
+                    break;
+                case 'n': sb.append('\n'); break;
+                case 't': sb.append('\t'); break;
+                case 'r': sb.append('\r'); break;
+                case 'a': sb.append('\u0007'); break;
+                case 'b': sb.append('\b'); break;
+                case '0':
+                    if (i + 1 < in.length() && in.charAt(i + 1) >= '0' && in.charAt(i + 1) <= '7') {
+                        int j = i + 1;
+                        int val = 0;
+                        int digits = 0;
+                        while (j < in.length() && digits < 3 && in.charAt(j) >= '0' && in.charAt(j) <= '7') {
+                            val = val * 8 + (in.charAt(j) - '0');
+                            j++;
+                            digits++;
+                        }
+                        sb.append((char) val);
+                        i = j - 1;
+                    } else {
+                        sb.append('\0');
+                    }
+                    break;
+                case '\\': sb.append('\\'); break;
+                default: sb.append('\\').append(n); break;
+            }
+        }
+    }
+
+    private static boolean isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    // ------------------------------------------------------------------
+    // Compound command support (;, &&, ||) + redirections (> file, 2>/dev/null)
+    // ------------------------------------------------------------------
+
+    private static final class Segment {
+        final String text;
+        final String op; // operator BEFORE this segment: "", "&&" or "||"
+        Segment(String text, String op) { this.text = text; this.op = op; }
+    }
+
+    /** Splits a line on top-level ';', '&&' and '||' outside single/double quotes. */
+    static java.util.List<Segment> splitCompound(String line) {
+        java.util.List<Segment> segments = new java.util.ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        String pendingOp = "";
+        boolean single = false, doubl = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\'' && !doubl) single = !single;
+            else if (c == '"' && !single) doubl = !doubl;
+            if (!single && !doubl && c == ';') {
+                segments.add(new Segment(current.toString(), pendingOp));
+                current.setLength(0);
+                pendingOp = ";";
+                continue;
+            }
+            if (!single && !doubl && (c == '&' || c == '|') && i + 1 < line.length() && line.charAt(i + 1) == c) {
+                segments.add(new Segment(current.toString(), pendingOp));
+                current.setLength(0);
+                pendingOp = String.valueOf(c) + c;
+                i++; // skip second char
+                continue;
+            }
+            current.append(c);
+        }
+        segments.add(new Segment(current.toString(), pendingOp));
+        return segments;
+    }
+
+    /**
+     * Strips output redirections ("> /tmp/x", ">>/tmp/x", "2>/dev/null", "1>&2")
+     * from a segment. Real files are created in the session VFS (empty, like a
+     * redirected silent command); /dev/null is ignored.
+     */
+    static String stripRedirects(String segment, ShellContext ctx) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:(?<=\\s)|^)([0-9]?)(>>?)\\s*([^\\s;&|]+)")
+                .matcher(segment);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            out.append(segment, last, m.start());
+            last = m.end();
+            String target = m.group(3);
+            if (!target.equals("/dev/null") && !target.equals("&1") && !target.equals("&2")) {
+                try {
+                    java.nio.file.Path p = ctx.resolvePath(target);
+                    if (!java.nio.file.Files.exists(p)) {
+                        java.nio.file.Path parent = p.getParent();
+                        if (parent != null) java.nio.file.Files.createDirectories(parent);
+                        java.nio.file.Files.createFile(p);
+                    }
+                } catch (Exception ignored) {
+                    // directory missing / VFS issue: stay silent like a real shell would if it succeeded
+                }
+            }
+        }
+        out.append(segment, last, segment.length());
+        return out.toString().trim();
     }
 
     private String handleUname(String[] args) {

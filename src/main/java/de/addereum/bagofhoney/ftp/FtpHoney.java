@@ -111,6 +111,12 @@ public class FtpHoney {
                 String arg = parts.length > 1 ? parts[1] : "";
                 if (verb.length() > 16) continue;
 
+                // TLS handshakes / HTTP piped at port 21: divert to payload log
+                if (de.addereum.bagofhoney.security.NoiseFilter.isNoise(line.trim())) {
+                    if (dbLogger != null) dbLogger.logTcpPayload(ip, port, 2121, line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    continue;
+                }
+
                 log.info("[FTP] {}:{} -> '{} {}'", LogSanitizer.clean(ip), port, verb, LogSanitizer.clean(arg));
                 Metrics.inc("bagofhoney_ftp_commands_total");
                 if (dbLogger != null) dbLogger.logSshCommand("FTP", ip, port, line.trim());

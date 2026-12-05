@@ -65,6 +65,15 @@ public class App implements Runnable {
     @Option(names = {"--no-docker-api"}, description = "Disable Docker API honeypot")
     private boolean disableDockerApi;
 
+    @Option(names = {"--no-rdp"}, description = "Disable RDP honeypot")
+    private boolean disableRdp;
+
+    @Option(names = {"--no-mysql"}, description = "Disable MySQL honeypot")
+    private boolean disableMysql;
+
+    @Option(names = {"--no-socks"}, description = "Disable SOCKS honeypot")
+    private boolean disableSocks;
+
     @Option(names = {"--redis-port"}, description = "Redis honeypot port (0 = off)", defaultValue = "${env:REDIS_PORT:-6379}")
     private int redisPort;
 
@@ -73,6 +82,15 @@ public class App implements Runnable {
 
     @Option(names = {"--docker-api-port"}, description = "Docker API honeypot port (0 = off)", defaultValue = "${env:DOCKER_API_PORT:-2375}")
     private int dockerApiPort;
+
+    @Option(names = {"--rdp-port"}, description = "RDP honeypot port (0 = off)", defaultValue = "${env:RDP_PORT:-3389}")
+    private int rdpPort;
+
+    @Option(names = {"--mysql-port"}, description = "MySQL honeypot port (0 = off)", defaultValue = "${env:MYSQL_PORT:-3306}")
+    private int mysqlPort;
+
+    @Option(names = {"--socks-port"}, description = "SOCKS honeypot port (0 = off)", defaultValue = "${env:SOCKS_PORT:-1080}")
+    private int socksPort;
 
     public static void main(String[] args) {
         int exitCode = new CommandLine(new App()).execute(args);
@@ -144,6 +162,39 @@ public class App implements Runnable {
                     new de.addereum.bagofhoney.http.DockerApiHoney(dbLogger, guard).start(dockerApiPort);
                 } catch (Exception e) {
                     log.error("Docker API honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableRdp && rdpPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting RDP honeypot on port {}", rdpPort);
+                    new de.addereum.bagofhoney.rdp.RdpHoney(dbLogger, guard).start(rdpPort);
+                } catch (Exception e) {
+                    log.error("RDP honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableMysql && mysqlPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting MySQL honeypot on port {}", mysqlPort);
+                    new de.addereum.bagofhoney.mysql.MysqlHoney(dbLogger, guard).start(mysqlPort);
+                } catch (Exception e) {
+                    log.error("MySQL honeypot error", e);
+                }
+            });
+        }
+
+        if (!disableSocks && socksPort > 0) {
+            exec.submit(() -> {
+                try {
+                    log.info("Starting SOCKS honeypot on port {}", socksPort);
+                    new de.addereum.bagofhoney.socks.SocksHoney(dbLogger, guard).start(socksPort);
+                } catch (Exception e) {
+                    log.error("SOCKS honeypot error", e);
                 }
             });
         }

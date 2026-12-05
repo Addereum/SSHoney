@@ -119,6 +119,9 @@ The application opens and listens to the following fake services by default:
 - **`6379`** -> Fake Redis (RESP protocol; traps `CONFIG SET dir`, `SLAVEOF`, `EVAL`, malicious `MODULE LOAD`)
 - **`2121`** -> Fake FTP (login creds, `STOR` upload capture; PASV ports `21000-21010`)
 - **`2375`** -> Fake Docker Engine API (unauthenticated; alerts on privileged container requests)
+- **`3389`** -> Fake RDP server (X.224 handshake; legacy-login credentials from Client Info PDUs)
+- **`3306`** -> Fake MySQL 8.0 server (greeting + handshake; logs usernames/passwords/databases)
+- **`1080`** -> Fake SOCKS4/5 open proxy (CONNECT/BIND/UDP-ASSOCIATE targets + user/pass auth)
 - **`4000`** -> Fake UDP honeypot
 - **`5000`** -> Fake TCP honeypot
 

@@ -86,6 +86,11 @@ public class RedisHoney {
             while ((cmd = readCommand(in)) != null && running) {
                 if (cmd.isEmpty()) continue;
                 String joined = String.join(" ", cmd);
+                // TLS handshakes / HTTP piped at 6379: log as payload, keep RESP clean
+                if (de.addereum.bagofhoney.security.NoiseFilter.isNoise(joined)) {
+                    if (dbLogger != null) dbLogger.logTcpPayload(ip, port, 6379, joined.getBytes(StandardCharsets.UTF_8));
+                    continue;
+                }
                 if (joined.length() > 512) joined = joined.substring(0, 512);
                 log.info("[REDIS] {}:{} -> '{}'", LogSanitizer.clean(ip), port, LogSanitizer.clean(joined));
                 Metrics.inc("bagofhoney_redis_commands_total");
