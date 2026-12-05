@@ -201,7 +201,10 @@ public class MysqlHoney {
         String version = "8.0.36";
         byte[] ver = version.getBytes(StandardCharsets.UTF_8);
         byte[] authData = "0123456789abcdefghij".getBytes(StandardCharsets.UTF_8); // 20 bytes
-        String plugin = "caching_sha2_password";
+        // mysql_native_password instead of caching_sha2_password: mariadb CLI and most
+        // brute-force tooling do not speak caching_sha2, which makes them abort the
+        // handshake ("Error in server handshake") instead of sending their credentials.
+        String plugin = "mysql_native_password";
 
         java.io.ByteArrayOutputStream payload = new java.io.ByteArrayOutputStream();
         try {
