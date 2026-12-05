@@ -36,6 +36,45 @@ public class MysqlHoney {
     private static final byte[] GREETING = buildGreeting();
     private static final byte[] AUTH_SWITCH = buildAuthSwitch();
 
+    private static final char[] KEYSTORE_PASS = "honeypot".toCharArray();
+    private volatile javax.net.ssl.SSLContext sslContext;
+
+    private void ensureSslContext() {
+        if (sslContext != null) return;
+        synchronized (this) {
+            if (sslContext != null) return;
+            try {
+                String ksPath = System.getenv().getOrDefault("BAGOFHONEY_MYSQL_KEYSTORE",
+                        "/data/mysql-keystore.p12");
+                java.io.File ks = new java.io.File(ksPath);
+                if (!ks.exists()) {
+                    java.io.File parent = ks.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    String keytool = new java.io.File(System.getProperty("java.home"), "bin/keytool")
+                            .getAbsolutePath();
+                    new ProcessBuilder(keytool, "-genkeypair", "-alias", "mysql",
+                            "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650",
+                            "-dname", "CN=MySQL Server,O=Bag of Honey",
+                            "-storetype", "PKCS12", "-keystore", ksPath, "-storepass", "honeypot")
+                            .inheritIO().start().waitFor();
+                }
+                java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+                try (java.io.InputStream is = new java.io.FileInputStream(ks)) {
+                    store.load(is, KEYSTORE_PASS);
+                }
+                javax.net.ssl.KeyManagerFactory kmf =
+                        javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+                kmf.init(store, KEYSTORE_PASS);
+                javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+                ctx.init(kmf.getKeyManagers(), null, null);
+                sslContext = ctx;
+                log.info("MySQL honeypot TLS enabled ({})", ksPath);
+            } catch (Exception e) {
+                log.warn("MySQL honeypot TLS disabled: {}", e.getMessage());
+            }
+        }
+    }
+
     public MysqlHoney(DBLogger dbLogger, ConnectionGuard guard) {
         this.dbLogger = dbLogger;
         this.guard = guard;
@@ -47,6 +86,7 @@ public class MysqlHoney {
     }
 
     public void start(int port) {
+        ensureSslContext();
         executor.submit(() -> {
             try {
                 serverSocket = new ServerSocket(port, 64);
@@ -84,8 +124,32 @@ public class MysqlHoney {
             out.flush();
             Metrics.inc("bagofhoney_mysql_connections_total");
 
-            byte[] resp = readPacket(in);
+            int[] seq = new int[1];
+            byte[] resp = readPacket(in, seq);
             if (resp == null) return;
+
+            // CLIENT_SSL: client sent a 32-byte SSLRequest and now waits for the TLS
+            // handshake. Upgrade the socket, then read the real handshake response.
+            long caps = (resp[0] & 0xFFL) | ((resp[1] & 0xFFL) << 8)
+                    | ((resp[2] & 0xFFL) << 16) | ((resp[3] & 0xFFL) << 24);
+            if ((caps & 0x0800) != 0 && resp.length == 32 && sslContext != null) {
+                try {
+                    javax.net.ssl.SSLSocket ssl =
+                            (javax.net.ssl.SSLSocket) sslContext.getSocketFactory()
+                                    .createSocket(s, ip, port, false);
+                    ssl.setUseClientMode(false);
+                    ssl.setSoTimeout(30_000);
+                    ssl.startHandshake();
+                    in = new java.io.BufferedInputStream(ssl.getInputStream());
+                    out = ssl.getOutputStream();
+                    resp = readPacket(in, seq);
+                    if (resp == null) return;
+                } catch (Exception tls) {
+                    log.debug("MySQL TLS handshake failed {}: {}", LogSanitizer.clean(ip), tls.getMessage());
+                    return;
+                }
+            }
+
             String[] creds = parseHandshake(resp);
             String user = creds[0];
             String pass = creds[1];
@@ -98,7 +162,7 @@ public class MysqlHoney {
             }
 
             // Access denied for user (err code 1045)
-            out.write(buildAccessDenied(user));
+            out.write(buildAccessDenied(user, (seq[0] + 1) & 0xFF));
             out.flush();
         } catch (Exception e) {
             log.debug("MySQL client error {}: {}", LogSanitizer.clean(ip), e.getMessage());
@@ -146,8 +210,12 @@ public class MysqlHoney {
         return Math.min(from + 32, p.length);
     }
 
-    /** Reads one MySQL packet: 3-byte LE length, 1-byte seq, payload. */
+    /** Reads one MySQL packet: 3-byte LE length, 1-byte seq, payload. Optionally returns the seq. */
     static byte[] readPacket(InputStream in) throws IOException {
+        return readPacket(in, null);
+    }
+
+    static byte[] readPacket(InputStream in, int[] seqOut) throws IOException {
         byte[] hdr = new byte[4];
         int read = 0;
         while (read < 4) {
@@ -157,6 +225,7 @@ public class MysqlHoney {
         }
         int len = (hdr[0] & 0xFF) | ((hdr[1] & 0xFF) << 8) | ((hdr[2] & 0xFF) << 16);
         if (len == 0 || len > 65536) throw new EOFException("bad packet length");
+        if (seqOut != null) seqOut[0] = hdr[3] & 0xFF;
         byte[] payload = new byte[len];
         int got = 0;
         while (got < len) {
@@ -176,6 +245,10 @@ public class MysqlHoney {
      * Layout: [3-byte LE payload length][seq 2] [0xFF][err code 1045 LE]['#']["28000"][message].
      */
     public static byte[] buildAccessDenied(String user) {
+        return buildAccessDenied(user, 2);
+    }
+
+    public static byte[] buildAccessDenied(String user, int seq) {
         String safeUser = sanitize(user == null ? "" : user);
         String msg = "Access denied for user '" + safeUser + "'@'%' (using password: YES)";
         byte[] msgBytes = msg.getBytes(StandardCharsets.UTF_8);
@@ -184,7 +257,7 @@ public class MysqlHoney {
         pkt[0] = (byte) (payloadLen & 0xFF);
         pkt[1] = (byte) ((payloadLen >> 8) & 0xFF);
         pkt[2] = (byte) ((payloadLen >> 16) & 0xFF);
-        pkt[3] = 2;              // sequence id: greeting=0, client response=1, server reply=2
+        pkt[3] = (byte) seq;     // sequence id: greeting=0, client response=1 (SSLRequest also 1), reply follows
         int off = 4;
         pkt[off++] = (byte) 0xFF;        // ERR packet
         pkt[off++] = 0x15;               // error code 1045 (LE)
@@ -213,10 +286,13 @@ public class MysqlHoney {
             payload.write(1); payload.write(0); payload.write(0); payload.write(0); // thread id
             payload.write(authData, 0, 8);                  // auth data part 1
             payload.write(0);                               // filler
-            payload.write(0x0D); payload.write(0xA2);       // caps1: LONG_PASSWORD|PROTOCOL_41|TRANSACTIONS|SECURE_CONNECTION
+            payload.write(0x0D); payload.write(0xAA);       // caps1: LONG_PASSWORD|PROTOCOL_41|SSL|TRANSACTIONS|SECURE_CONNECTION
             payload.write(0x21);                            // charset utf8_general_ci
             payload.write(0x02); payload.write(0x00);       // status flags
-            payload.write(0x00); payload.write(0x08);       // caps2: PLUGIN_AUTH
+            // caps2 (bits 16-31 of the 32-bit capability word, little-endian):
+            //   0x0008 = CLIENT_PLUGIN_AUTH (1<<19). Without this flag clients must not
+            //   expect the trailing plugin name, and libmariadb aborts the handshake.
+            payload.write(0x08); payload.write(0x00);
             payload.write(21);                              // auth plugin data len
             payload.write(new byte[10]);                    // reserved
             payload.write(authData, 8, 12);                 // auth data part 2
