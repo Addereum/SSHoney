@@ -17,6 +17,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
@@ -43,6 +44,23 @@ public class DBLogger {
     /** Circuit breaker: while the DB just failed, skip the (blocking) pool and queue directly. */
     private static final long BREAKER_COOLDOWN_MS = 5_000;
     private volatile long lastDbFailureAt = 0;
+
+    /**
+     * IPs whose traffic is never logged (HONEY_IGNORE_IPS, comma-separated).
+     * Lets the operator test the honeypot without polluting the dataset.
+     * Connections are still accepted and answered normally.
+     */
+    private static final Set<String> IGNORED_IPS = loadIgnoredIps();
+
+    private static Set<String> loadIgnoredIps() {
+        String raw = System.getenv("HONEY_IGNORE_IPS");
+        if (raw == null || raw.isBlank()) return Set.of();
+        return Set.of(raw.trim().split("\\s*,\\s*"));
+    }
+
+    private static boolean ignored(String ip) {
+        return ip != null && IGNORED_IPS.contains(ip);
+    }
 
     /** Small LRU cache so GeoIP lookups run once per attacker IP, not per command. */
     private final Map<String, GeoInfo> geoCache = new LinkedHashMap<>(64, 0.75f, true) {
@@ -221,6 +239,7 @@ public class DBLogger {
 
     public void logAuthAttempt(String protocol, String clientIp, int clientPort,
                                String username, String password, String banner, long sessionId, String keyFingerprint) {
+        if (ignored(clientIp)) return;
         String u = LogSanitizer.cleanTruncate(username, 64);
         String p = LogSanitizer.cleanTruncate(password, 128);
         String b = LogSanitizer.cleanTruncate(banner, 200);
@@ -263,6 +282,7 @@ public class DBLogger {
 
     /** Full interactive session transcript (commands + outputs), capped in size. */
     public void logTranscript(long sessionId, String clientIp, String protocol, String transcript) {
+        if (ignored(clientIp)) return;
         if (sessionId <= 0 || transcript == null || transcript.isBlank()) return;
         String t = LogSanitizer.clean(transcript);
         if (t.length() > 512_000) t = t.substring(t.length() - 512_000); // keep the tail
@@ -286,6 +306,7 @@ public class DBLogger {
     // ------------------------------------------------------------------
 
     public void logSshCommand(String protocol, String clientIp, int clientPort, String command, long sessionId) {
+        if (ignored(clientIp)) return;
         String cmd = LogSanitizer.cleanTruncate(command, MAX_CMD_LEN);
         log.info("[{} CMD] {}:{} -> '{}'", protocol, LogSanitizer.clean(clientIp), clientPort, cmd);
         Metrics.inc("bagofhoney_commands_total", "protocol", protocol);
@@ -318,6 +339,7 @@ public class DBLogger {
     // ------------------------------------------------------------------
 
     public void logPayload(String table, String clientIp, int clientPort, int dstPort, byte[] payload) {
+        if (ignored(clientIp)) return;
         String payloadText = LogSanitizer.cleanTruncate(
                 new String(payload, java.nio.charset.StandardCharsets.UTF_8), 1024);
         String payloadHex = payload.length <= MAX_HEX_BYTES ? DBLogger.bytesToHex(payload) : null;
@@ -358,6 +380,7 @@ public class DBLogger {
 
     public void logHttp(String clientIp, int clientPort, String method, String path,
                         String query, String userAgent, String body) {
+        if (ignored(clientIp)) return;
         GeoInfo geo = lookupGeo(clientIp);
         executeWithRetry("http_requests", c -> {
             try (PreparedStatement ps = c.prepareStatement(
@@ -383,6 +406,7 @@ public class DBLogger {
     // ------------------------------------------------------------------
 
     public void logMalwareDownload(String clientIp, String url, String fileName, String sha256, byte[] fileBlob) {
+        if (ignored(clientIp)) return;
         GeoInfo geo = lookupGeo(clientIp);
         executeWithRetry("malware_downloads", c -> {
             try (PreparedStatement ps = c.prepareStatement(
@@ -405,6 +429,7 @@ public class DBLogger {
 
     /** SFTP/SCP uploads by attackers. */
     public void logFileUpload(String clientIp, String fileName, long fileSize, byte[] content) {
+        if (ignored(clientIp)) return;
         GeoInfo geo = lookupGeo(clientIp);
         String sha256 = content == null ? null : sha256Hex(content);
         executeWithRetry("file_uploads", c -> {
