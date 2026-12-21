@@ -137,4 +137,47 @@ class CommandDispatcherRealismTest {
         assertTrue(run("hostname").contains("k8s-worker-5"));
         assertTrue(run("date").contains("UTC"));
     }
+
+    @Test
+    void miraiElfHeaderAndBusyboxProbesWork() {
+        String ddOut = run("/bin/busybox dd bs=52 count=1 if=/bin/ls");
+        assertEquals(52, ddOut.length());
+        assertEquals(0x7f, ddOut.charAt(0));
+        assertEquals('E', ddOut.charAt(1));
+        assertEquals('L', ddOut.charAt(2));
+        assertEquals('F', ddOut.charAt(3));
+        assertEquals(0x02, ddOut.charAt(4)); // ELFCLASS64
+        assertEquals(0x3e, ddOut.charAt(18)); // EM_X86_64
+
+        String hexOut = run("/bin/busybox hexdump -n 52 /bin/ls");
+        assertTrue(hexOut.contains("7f 45 4c 46"), "hexdump: " + hexOut);
+
+        String catPipe = run("/bin/busybox cat /bin/ls | head -n 1");
+        assertTrue(catPipe.startsWith("\u007fELF"), "cat /bin/ls should return ELF header");
+
+        String wgetProbe = run("/bin/busybox wget;/bin/busybox echo -ne '\\x59\\x42\\x5a\\x50\\x44\\x52'");
+        assertTrue(wgetProbe.contains("Usage: wget"), "wget usage: " + wgetProbe);
+        assertTrue(wgetProbe.contains("YBZPDR"), "busybox echo hex: " + wgetProbe);
+    }
+
+    @Test
+    void redirectWritesContentForWritabilityTests() {
+        assertEquals("", run("echo WTESTDIR > /dev/shm/.wt"));
+        assertEquals("WTESTDIR\r\n", run("cat /dev/shm/.wt"));
+
+        assertEquals("", run("echo SECOND >> /dev/shm/.wt"));
+        String both = run("cat /dev/shm/.wt");
+        assertTrue(both.contains("WTESTDIR") && both.contains("SECOND"), "append: " + both);
+    }
+
+    @Test
+    void cpuinfoNprocAndRouterShellAliasesWork() {
+        assertEquals("8\r\n", run("nproc"));
+        assertEquals("x86_64\r\n", run("arch"));
+        assertTrue(run("cat /proc/cpuinfo").contains("AMD EPYC"));
+        assertTrue(run("lscpu").contains("x86_64"));
+        assertEquals("", run("enable"));
+        assertEquals("", run("shell"));
+        assertEquals("", run("system"));
+    }
 }

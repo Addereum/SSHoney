@@ -49,11 +49,23 @@ public class CommandDispatcher {
         for (Segment seg : splitCompound(line)) {
             if (seg.op.equals("&&") && !lastOk) continue;
             if (seg.op.equals("||") && lastOk) continue;
-            String segLine = stripRedirects(seg.text, ctx);
-            if (segLine.isEmpty()) continue;
-            String out = executeSingle(segLine, ctx);
-            result.append(out);
-            lastOk = !out.contains("command not found") && !out.contains("error executing command");
+            RedirectInfo redir = extractRedirects(seg.text, ctx);
+            if (redir.cleaned.isEmpty()) {
+                // Pure redirect like ">/var/run/.x" succeeded if target was created
+                lastOk = redir.ok;
+                continue;
+            }
+            String out = executeSingle(redir.cleaned, ctx);
+            lastOk = !out.contains("command not found")
+                    && !out.contains("error executing command")
+                    && !out.contains("No such file or directory");
+            if (redir.stdoutTarget != null) {
+                if (!writeRedirectTarget(redir.stdoutTarget, redir.append, out, ctx)) {
+                    lastOk = false;
+                }
+            } else {
+                result.append(out);
+            }
         }
         return result.toString();
     }
@@ -117,10 +129,20 @@ public class CommandDispatcher {
                 case "sh":
                 case "bash":
                 case "ash":
-                    // "subshell": stay in the same fake shell, produce no output
+                case "enable":
+                case "system":
+                case "shell":
+                case "linuxshell":
+                case "su":
+                    // "subshell" / IoT router shell prompts: stay in fake shell silently
                     output = ""; break;
                 case "id": output = "uid=0(root) gid=0(root) groups=0(root)\r\n"; break;
                 case "hostname": output = "k8s-worker-5\r\n"; break;
+                case "nproc": output = "8\r\n"; break;
+                case "arch": output = "x86_64\r\n"; break;
+                case "lscpu": output = handleLscpu(); break;
+                case "dd": output = cmdDd(args, ctx); break;
+                case "hexdump": output = cmdHexdump(args, ctx); break;
                 case "uname": output = handleUname(args); break;
                 case "echo": output = handleEcho(args); break;
                 case "export": output = cmdExport(args, ctx); break;
@@ -156,7 +178,7 @@ public class CommandDispatcher {
                 case "kubectl": output = handleKubectl(args); break;
                 case "ps": output = handlePs(args); break;
                 case "wget":
-                case "curl": output = handleDownload(args); break;
+                case "curl": output = handleDownload(cmd, args); break;
                 default: output = "bash: " + cmd + ": command not found\r\n"; break;
             }
 
@@ -165,6 +187,10 @@ public class CommandDispatcher {
                 String filter = pipeParts[i].trim();
                 if (filter.startsWith("grep")) {
                     output = handleGrep(output, filter);
+                } else if (filter.startsWith("head")) {
+                    output = handleHeadPipe(output, filter);
+                } else if (filter.equals("more") || filter.equals("cat")) {
+                    // pass-through
                 } else if (filter.equals("base64")) {
                     output = java.util.Base64.getEncoder().encodeToString(output.getBytes(java.nio.charset.StandardCharsets.UTF_8)).replaceAll("(.{76})", "$1\r\n") + "\r\n";
                 } else if (filter.equals("base64 -d") || filter.equals("base64 --decode")) {
@@ -290,10 +316,19 @@ public class CommandDispatcher {
             } else if (Files.isDirectory(target)) {
                 sb.append("cat: ").append(args[i]).append(": Is a directory\r\n");
             } else {
-                String content = Files.readString(target);
-                content = content.replace("\r\n", "\n").replace("\n", "\r\n");
-                sb.append(content);
-                if (!content.endsWith("\r\n")) sb.append("\r\n");
+                byte[] raw = Files.readAllBytes(target);
+                boolean binary = false;
+                for (byte b : raw) {
+                    if (b == 0) { binary = true; break; }
+                }
+                if (binary) {
+                    sb.append(new String(raw, java.nio.charset.StandardCharsets.ISO_8859_1));
+                } else {
+                    String content = new String(raw, java.nio.charset.StandardCharsets.UTF_8);
+                    content = content.replace("\r\n", "\n").replace("\n", "\r\n");
+                    sb.append(content);
+                    if (!content.endsWith("\r\n")) sb.append("\r\n");
+                }
             }
         }
         return sb.toString();
@@ -500,22 +535,41 @@ public class CommandDispatcher {
         return segments;
     }
 
-    /**
-     * Strips output redirections ("> /tmp/x", ">>/tmp/x", "2>/dev/null", "1>&2")
-     * from a segment. Real files are created in the session VFS (empty, like a
-     * redirected silent command); /dev/null is ignored.
-     */
-    static String stripRedirects(String segment, ShellContext ctx) {
+    private static final class RedirectInfo {
+        final String cleaned;
+        final String stdoutTarget;
+        final boolean append;
+        final boolean ok;
+        RedirectInfo(String cleaned, String stdoutTarget, boolean append, boolean ok) {
+            this.cleaned = cleaned;
+            this.stdoutTarget = stdoutTarget;
+            this.append = append;
+            this.ok = ok;
+        }
+    }
+
+    private static final int MAX_VFS_FILE_BYTES = 256 * 1024;
+
+    static RedirectInfo extractRedirects(String segment, ShellContext ctx) {
         java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("(?:(?<=\\s)|^)([0-9]?)(>>?)\\s*([^\\s;&|]+)")
                 .matcher(segment);
         StringBuilder out = new StringBuilder();
         int last = 0;
+        String stdoutTarget = null;
+        boolean append = false;
+        boolean ok = true;
         while (m.find()) {
             out.append(segment, last, m.start());
             last = m.end();
+            String fd = m.group(1);
+            boolean isAppend = m.group(2).equals(">>");
             String target = m.group(3);
             if (!target.equals("/dev/null") && !target.equals("&1") && !target.equals("&2")) {
+                if (fd.isEmpty() || fd.equals("1")) {
+                    stdoutTarget = target;
+                    append = isAppend;
+                }
                 try {
                     java.nio.file.Path p = ctx.resolvePath(target);
                     if (!java.nio.file.Files.exists(p)) {
@@ -524,22 +578,177 @@ public class CommandDispatcher {
                         java.nio.file.Files.createFile(p);
                     }
                 } catch (Exception ignored) {
-                    // directory missing / VFS issue: stay silent like a real shell would if it succeeded
+                    ok = false;
                 }
             }
         }
         out.append(segment, last, segment.length());
-        return out.toString().trim();
+        return new RedirectInfo(out.toString().trim(), stdoutTarget, append, ok);
+    }
+
+    private static boolean writeRedirectTarget(String target, boolean append, String content, ShellContext ctx) {
+        try {
+            java.nio.file.Path p = ctx.resolvePath(target);
+            java.nio.file.Path parent = p.getParent();
+            if (parent != null) java.nio.file.Files.createDirectories(parent);
+            String normalized = content.replace("\r\n", "\n");
+            byte[] bytes = normalized.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (bytes.length > MAX_VFS_FILE_BYTES) {
+                bytes = Arrays.copyOf(bytes, MAX_VFS_FILE_BYTES);
+            }
+            if (append && java.nio.file.Files.exists(p)) {
+                byte[] existing = java.nio.file.Files.readAllBytes(p);
+                int total = Math.min(existing.length + bytes.length, MAX_VFS_FILE_BYTES);
+                byte[] merged = Arrays.copyOf(existing, total);
+                int copyLen = Math.max(0, total - existing.length);
+                System.arraycopy(bytes, 0, merged, existing.length, copyLen);
+                java.nio.file.Files.write(p, merged);
+            } else {
+                java.nio.file.Files.write(p, bytes);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Backwards-compatible wrapper for existing unit tests. */
+    static String stripRedirects(String segment, ShellContext ctx) {
+        return extractRedirects(segment, ctx).cleaned;
     }
 
     private String handleUname(String[] args) {
         if (Arrays.asList(args).contains("-a")) {
             return "Linux k8s-worker-5 5.4.0-104-generic #118-Ubuntu SMP Wed Mar 2 19:02:41 UTC 2022 x86_64 x86_64 x86_64 GNU/Linux\r\n";
         }
+        if (Arrays.asList(args).contains("-m")) {
+            return "x86_64\r\n";
+        }
         return "Linux\r\n";
     }
 
-    private String handleDownload(String[] args) {
+    private String handleLscpu() {
+        return "Architecture:                    x86_64\r\n" +
+               "CPU op-mode(s):                  32-bit, 64-bit\r\n" +
+               "Byte Order:                      Little Endian\r\n" +
+               "CPU(s):                          8\r\n" +
+               "On-line CPU(s) list:             0-7\r\n" +
+               "Thread(s) per core:              1\r\n" +
+               "Core(s) per socket:              8\r\n" +
+               "Socket(s):                       1\r\n" +
+               "Vendor ID:                       AuthenticAMD\r\n" +
+               "Model name:                      AMD EPYC 7763 64-Core Processor\r\n";
+    }
+
+    private String cmdDd(String[] args, ShellContext ctx) throws IOException {
+        String inFile = null;
+        int bs = 512;
+        int count = -1;
+        for (int i = 1; i < args.length; i++) {
+            String a = args[i];
+            if (a.startsWith("if=")) inFile = a.substring(3);
+            else if (a.startsWith("bs=")) {
+                try { bs = Integer.parseInt(a.substring(3)); } catch (NumberFormatException ignored) {}
+            } else if (a.startsWith("count=")) {
+                try { count = Integer.parseInt(a.substring(6)); } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (inFile == null) return "";
+        Path target = ctx.resolvePath(inFile);
+        if (!Files.exists(target) || Files.isDirectory(target)) {
+            return "dd: failed to open '" + inFile + "': No such file or directory\r\n";
+        }
+        byte[] raw = Files.readAllBytes(target);
+        int limit = raw.length;
+        if (count >= 0 && bs > 0) {
+            limit = Math.min(raw.length, Math.min(bs * count, 65536));
+        }
+        return new String(raw, 0, limit, java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    private String cmdHexdump(String[] args, ShellContext ctx) throws IOException {
+        int limit = -1;
+        boolean charFormat = false;
+        String fileArg = null;
+        for (int i = 1; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("-n") && i + 1 < args.length) {
+                try { limit = Integer.parseInt(args[++i]); } catch (NumberFormatException ignored) {}
+            } else if (a.startsWith("-n") && a.length() > 2) {
+                try { limit = Integer.parseInt(a.substring(2)); } catch (NumberFormatException ignored) {}
+            } else if (a.equals("-e") && i + 1 < args.length) {
+                String fmt = args[++i];
+                if (fmt.contains("%c")) charFormat = true;
+            } else if (!a.startsWith("-")) {
+                fileArg = a;
+            }
+        }
+        if (fileArg == null) return "";
+        Path target = ctx.resolvePath(fileArg);
+        if (!Files.exists(target) || Files.isDirectory(target)) {
+            return "hexdump: " + fileArg + ": No such file or directory\r\n";
+        }
+        byte[] raw = Files.readAllBytes(target);
+        int len = (limit > 0) ? Math.min(raw.length, Math.min(limit, 4096)) : Math.min(raw.length, 4096);
+        StringBuilder sb = new StringBuilder();
+        if (charFormat) {
+            // BusyBox / util-linux hexdump -e '16/1 "%c"' (used by Mirai loaders)
+            for (int i = 0; i < len; i++) {
+                int b = raw[i] & 0xff;
+                if (b >= 32 && b < 127) sb.append((char) b);
+                else sb.append(String.format("\\%03o", b));
+            }
+            sb.append("\r\n");
+        } else {
+            for (int off = 0; off < len; off += 16) {
+                sb.append(String.format("%08x  ", off));
+                for (int j = 0; j < 16 && off + j < len; j++) {
+                    sb.append(String.format("%02x ", raw[off + j] & 0xff));
+                }
+                sb.append("\r\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String handleHeadPipe(String input, String filter) {
+        int n = 10;
+        String[] parts = filter.split("\\s+");
+        for (int i = 1; i < parts.length; i++) {
+            if (parts[i].equals("-n") && i + 1 < parts.length) {
+                try { n = Integer.parseInt(parts[++i]); } catch (NumberFormatException ignored) {}
+            } else if (parts[i].startsWith("-n") && parts[i].length() > 2) {
+                try { n = Integer.parseInt(parts[i].substring(2)); } catch (NumberFormatException ignored) {}
+            }
+        }
+        String[] lines = input.split("\r\n|\n", -1);
+        StringBuilder sb = new StringBuilder();
+        int count = Math.min(n, lines.length);
+        for (int i = 0; i < count; i++) {
+            sb.append(lines[i]);
+            if (i + 1 < count || input.endsWith("\n")) sb.append("\r\n");
+        }
+        return sb.toString();
+    }
+
+    private String handleDownload(String cmd, String[] args) {
+        boolean hasUrl = false;
+        for (int i = 1; i < args.length; i++) {
+            String a = stripQuotes(args[i]);
+            if (a.startsWith("http://") || a.startsWith("https://") || a.startsWith("ftp://")) {
+                hasUrl = true;
+                break;
+            }
+        }
+        if (!hasUrl) {
+            if (cmd.equals("curl")) {
+                return "curl: try 'curl --help' or 'curl --manual' for more information\r\n";
+            }
+            return "BusyBox v1.31.1 () multi-call binary.\r\n" +
+                   "\r\n" +
+                   "Usage: wget [-c|--continue] [--spider] [-q|--quiet] [-O|--output-document FILE]\r\n" +
+                   "\t[-U|--user-agent AGENT] URL...\r\n";
+        }
         return "Resolving host... connected.\r\nHTTP request sent, awaiting response... 200 OK\r\nSaving to: 'downloaded_file'\r\n100%[======================================>] 1,024  --.-K/s   in 0s\r\n";
     }
 

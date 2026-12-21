@@ -50,10 +50,48 @@ public class ShellContext {
         try {
             // Create basic Unix directory structure
             Path root = vfs.getPath("/");
-            String[] dirs = {"bin", "boot", "dev", "etc", "home", "lib", "lib64", "media", "mnt", "opt", "proc", "root", "run", "sbin", "srv", "sys", "tmp", "usr", "var"};
+            String[] dirs = {
+                "bin", "boot", "dev", "dev/shm", "etc", "home", "lib", "lib64",
+                "media", "mnt", "opt", "proc", "root", "run", "sbin", "srv",
+                "sys", "tmp", "usr", "usr/bin", "usr/sbin", "var", "var/run", "var/tmp"
+            };
             for (String dir : dirs) {
                 Files.createDirectories(root.resolve(dir));
             }
+
+            // Minimal valid 64-byte x86_64 ELF header so IoT/Mirai loaders
+            // probing /bin/ls or /bin/busybox via dd/cat/hexdump detect x86_64 Linux.
+            byte[] elf64Header = new byte[64];
+            elf64Header[0] = 0x7f; elf64Header[1] = 'E'; elf64Header[2] = 'L'; elf64Header[3] = 'F';
+            elf64Header[4] = 0x02; // ELFCLASS64
+            elf64Header[5] = 0x01; // ELFDATA2LSB (little-endian)
+            elf64Header[6] = 0x01; // EV_CURRENT
+            elf64Header[7] = 0x00; // ELFOSABI_NONE (System V)
+            elf64Header[16] = 0x03; elf64Header[17] = 0x00; // e_type = ET_DYN (PIE)
+            elf64Header[18] = 0x3e; elf64Header[19] = 0x00; // e_machine = EM_X86_64 (62)
+            elf64Header[20] = 0x01; // e_version = 1
+            elf64Header[52] = 0x40; // e_ehsize = 64
+            for (String bin : new String[]{"/bin/ls", "/bin/busybox", "/bin/sh", "/bin/echo", "/usr/bin/ls"}) {
+                Files.write(vfs.getPath(bin), elf64Header);
+            }
+
+            // Realistic /proc files for cryptominer & system recon probes
+            StringBuilder cpuinfo = new StringBuilder();
+            for (int core = 0; core < 8; core++) {
+                cpuinfo.append("processor\t: ").append(core).append("\n")
+                       .append("vendor_id\t: AuthenticAMD\n")
+                       .append("cpu family\t: 25\n")
+                       .append("model\t\t: 1\n")
+                       .append("model name\t: AMD EPYC 7763 64-Core Processor\n")
+                       .append("cpu MHz\t\t: 2445.406\n")
+                       .append("cache size\t: 512 KB\n")
+                       .append("cpu cores\t: 8\n")
+                       .append("flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl tsc_reliable nonstop_tsc cpuid extd_apicid pni pclmulqdq ssse3 fma cx16 sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw topoext perfctr_core ssbd ibrs ibpb stibp vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves\n\n");
+            }
+            Files.writeString(vfs.getPath("/proc/cpuinfo"), cpuinfo.toString());
+            Files.writeString(vfs.getPath("/proc/meminfo"),
+                "MemTotal:       32876544 kB\nMemFree:         4319232 kB\nMemAvailable:   23664640 kB\nBuffers:         1245184 kB\nCached:         18671616 kB\nSwapTotal:       2097148 kB\nSwapFree:        2097148 kB\n");
+            Files.writeString(vfs.getPath("/proc/uptime"), "3639120.42 28910412.15\n");
 
             // Create some fake files to make `ls` and `cat` look realistic
             Files.writeString(vfs.getPath("/etc/passwd"), "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsshd:x:114:65534::/run/sshd:/usr/sbin/nologin\ndevops:x:1000:1000:DevOps Engineer,,,:/home/devops:/bin/bash\n");
