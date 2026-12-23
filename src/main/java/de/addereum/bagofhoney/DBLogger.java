@@ -409,13 +409,29 @@ public class DBLogger {
         if (ignored(clientIp)) return;
         GeoInfo geo = lookupGeo(clientIp);
         executeWithRetry("malware_downloads", c -> {
+            // Deduplicate binary blob by sha256 so repeated drops of the same sample
+            // still record every attacker IP/URL/timestamp without bloating Postgres.
+            boolean blobAlreadyStored = false;
+            if (sha256 != null && !sha256.isEmpty()) {
+                try (PreparedStatement check = c.prepareStatement(
+                        "SELECT 1 FROM malware_downloads WHERE sha256 = ? AND file_blob IS NOT NULL LIMIT 1")) {
+                    check.setString(1, sha256);
+                    try (ResultSet rs = check.executeQuery()) {
+                        blobAlreadyStored = rs.next();
+                    }
+                }
+            }
             try (PreparedStatement ps = c.prepareStatement(
                     "INSERT INTO malware_downloads(src_ip, url, file_name, file_size, file_blob, sha256, country, city, isp) VALUES (?::inet,?,?,?,?,?,?,?,?)")) {
                 ps.setString(1, clientIp);
                 ps.setString(2, LogSanitizer.cleanTruncate(url, 2048));
                 ps.setString(3, LogSanitizer.cleanTruncate(fileName, 255));
-                ps.setInt(4, fileBlob.length);
-                ps.setBytes(5, fileBlob);
+                ps.setInt(4, fileBlob != null ? fileBlob.length : 0);
+                if (blobAlreadyStored || fileBlob == null) {
+                    ps.setNull(5, java.sql.Types.BINARY);
+                } else {
+                    ps.setBytes(5, fileBlob);
+                }
                 ps.setString(6, sha256);
                 ps.setString(7, geo.country);
                 ps.setString(8, geo.city);
@@ -424,7 +440,8 @@ public class DBLogger {
             }
             return null;
         });
-        log.info("Saved malware blob for url {} ({} bytes, sha256={})", url, fileBlob.length, sha256);
+        log.info("Logged malware download for url {} ({} bytes, sha256={})",
+                url, fileBlob != null ? fileBlob.length : 0, sha256);
     }
 
     /** SFTP/SCP uploads by attackers. */
