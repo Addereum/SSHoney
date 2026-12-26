@@ -1,0 +1,657 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "GeoMap-Honeypot",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": null,
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        }
+      },
+      "gridPos": {
+        "h": 19,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "basemap": {
+          "config": {},
+          "name": "Layer 0",
+          "noRepeat": false,
+          "type": "osm-standard"
+        },
+        "controls": {
+          "mouseWheelZoom": true,
+          "showAttribution": true,
+          "showDebug": false,
+          "showMeasure": false,
+          "showScale": false,
+          "showZoom": true
+        },
+        "layers": [
+          {
+            "config": {
+              "showLegend": true,
+              "style": {
+                "color": {
+                  "fixed": "dark-red"
+                },
+                "opacity": 0.6,
+                "rotation": {
+                  "fixed": 0,
+                  "max": 360,
+                  "min": -360,
+                  "mode": "mod"
+                },
+                "size": {
+                  "field": "count",
+                  "fixed": 5,
+                  "max": 50,
+                  "min": 2
+                },
+                "symbol": {
+                  "fixed": "img/icons/marker/circle.svg",
+                  "mode": "fixed"
+                },
+                "symbolAlign": {
+                  "horizontal": "center",
+                  "vertical": "center"
+                },
+                "textConfig": {
+                  "fontSize": 12,
+                  "offsetX": 0,
+                  "offsetY": 0,
+                  "textAlign": "center",
+                  "textBaseline": "middle"
+                }
+              }
+            },
+            "filterData": {
+              "id": "byRefId",
+              "options": "A"
+            },
+            "location": {
+              "gazetteer": "public/build/gazetteer/countries.json",
+              "lookup": "country",
+              "mode": "lookup"
+            },
+            "name": "Layer 1",
+            "tooltip": true,
+            "type": "markers"
+          }
+        ],
+        "tooltip": {
+          "mode": "details"
+        },
+        "view": {
+          "allLayers": true,
+          "dashboardVariable": false,
+          "id": "zero",
+          "lat": 0,
+          "lon": 0,
+          "noRepeat": false,
+          "zoom": 1
+        }
+      },
+      "pluginVersion": "13.0.1+security-01",
+      "targets": [
+        {
+          "dataset": "honey",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \r\n  country AS \"country\",\r\n  COUNT(*) as \"count\"\r\nFROM (\r\n  SELECT country, ts FROM tcp_payloads WHERE country IS NOT NULL AND country != ''\r\n  UNION ALL\r\n  SELECT country, ts FROM udp_payloads WHERE country IS NOT NULL AND country != ''\r\n  UNION ALL\r\n  SELECT country, ts FROM auth_attempts WHERE country IS NOT NULL AND country != ''\r\n) as all_attacks\r\nWHERE $__timeFilter(ts)\r\nGROUP BY country;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Honeypot Geomap",
+      "transparent": true,
+      "type": "geomap"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "showValues": false,
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        }
+      },
+      "gridPos": {
+        "h": 19,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "id": 2,
+      "options": {
+        "annotations": {
+          "clustering": -1,
+          "multiLane": false
+        },
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "13.0.1+security-01",
+      "targets": [
+        {
+          "dataset": "honey",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  $__timeGroup(ts, '1h') AS time,\r\n  COUNT(CASE WHEN origin = 'tcp' THEN 1 END) AS \"TCP Angriffe\",\r\n  COUNT(CASE WHEN origin = 'udp' THEN 1 END) AS \"UDP Angriffe\",\r\n  COUNT(CASE WHEN origin = 'auth' THEN 1 END) AS \"SSH Logins\"\r\nFROM (\r\n  SELECT ts, 'tcp' AS origin FROM tcp_payloads\r\n  UNION ALL\r\n  SELECT ts, 'udp' AS origin FROM udp_payloads\r\n  UNION ALL\r\n  SELECT ts, 'auth' AS origin FROM auth_attempts\r\n) as all_events\r\nWHERE $__timeFilter(ts)\r\nGROUP BY time\r\nORDER BY time;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Honeypot",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          }
+        }
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 9,
+        "x": 0,
+        "y": 19
+      },
+      "id": 3,
+      "options": {
+        "displayLabels": [
+          "percent"
+        ],
+        "legend": {
+          "displayMode": "list",
+          "placement": "right",
+          "showLegend": true
+        },
+        "pieType": "donut",
+        "reduceOptions": {
+          "calcs": [],
+          "fields": "",
+          "values": true
+        },
+        "sort": "desc",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "13.0.1+security-01",
+      "targets": [
+        {
+          "dataset": "honey",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  Kategorie AS metric,\r\n  COUNT(*) as value\r\nFROM (\r\n  SELECT \r\n    CASE \r\n      WHEN payload_text LIKE '%__proto__%' OR payload_text LIKE '%Next-Action%' THEN 'Kritisch: Next.js Exploit (RCE)'\r\n      WHEN payload_text LIKE '%ViewLog.asp%' THEN 'Exploit: Zyxel Router'\r\n      WHEN payload_text LIKE '%board.cgi%' THEN 'Botnet: Mozi IoT Wurm'\r\n      WHEN payload_text LIKE '%Autodiscover.xml%' THEN 'Exploit: Exchange XXE'\r\n      WHEN payload_text LIKE '%eval-stdin.php%' THEN 'Scan: PHPUnit Vulnerability'\r\n      WHEN isp LIKE '%China Mobile%' THEN 'Rauschen: China Mobile Portscans'\r\n      WHEN payload_text LIKE '%Palo Alto%' OR payload_text LIKE '%Censys%' THEN 'Info: Sicherheits-Scanner'\r\n      ELSE 'Anderer TCP Scan / Traffic'\r\n    END as Kategorie\r\n  FROM tcp_payloads\r\n  WHERE $__timeFilter(ts)\r\n) as classified_logs\r\nGROUP BY Kategorie\r\nORDER BY value DESC;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Angriffs-Klassifizierung",
+      "type": "piechart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "footer": {
+              "reducers": []
+            },
+            "inspect": false,
+            "wrapText": true
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Art des Angriffs"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 266
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 15,
+        "x": 9,
+        "y": 19
+      },
+      "id": 4,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "pluginVersion": "13.0.1+security-01",
+      "targets": [
+        {
+          "dataset": "honey",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \r\n  ts AS \"Zeitpunkt\",\r\n  src_ip AS \"Angreifer IP\",\r\n  dst_port AS \"Ziel-Port\",\r\n  country AS \"Land\",\r\n  Aktivitaet AS \"Art des Angriffs\",\r\n  Details AS \"Klartext Payload / Befehl\"\r\nFROM (\r\n  -- Next.js und andere kritische TCP-Exploits auslesen\r\n  SELECT \r\n    ts, src_ip, dst_port, country,\r\n    'TCP Exploit-Versuch' AS Aktivitaet,\r\n    payload_text AS Details\r\n  FROM tcp_payloads\r\n  WHERE payload_text LIKE '%__proto__%' \r\n     OR payload_text LIKE '%Next-Action%'\r\n     OR payload_text LIKE '%ViewLog.asp%'\r\n     OR payload_text LIKE '%eval-stdin.php%'\r\n\r\n  UNION ALL\r\n\r\n  -- Eingegebene SSH-Befehle auslesen\r\n  SELECT \r\n    ts, src_ip, 22 AS dst_port, country,\r\n    'SSH Befehl ausgeführt' AS Aktivitaet,\r\n    command AS Details\r\n  FROM ssh_commands\r\n) as raw_logs\r\nWHERE $__timeFilter(ts)\r\nORDER BY ts DESC\r\nLIMIT 100;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Kritische Live-Logs (RCE & SSH)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Typ"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "Honeytoken": {
+                        "color": "red",
+                        "index": 0
+                      },
+                      "Scan": {
+                        "color": "blue",
+                        "index": 1
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "id": 5,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS \"Zeit\", host(src_ip) AS \"IP\", COALESCE(country, '?') AS \"Land\", method AS \"Method\", path AS \"Pfad\", CASE WHEN path IN ('/.env','/.env.bak','/.env.production','/.git/config','/.git/HEAD','/wp-config.php.bak','/phpinfo.php','/xmlrpc.php','/robots.txt','/actuator/env','/actuator/health') THEN 'Honeytoken' ELSE 'Scan' END AS \"Typ\", LEFT(COALESCE(user_agent, ''), 60) AS \"User-Agent\" FROM http_requests WHERE $__timeFilter(ts) ORDER BY ts DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "HTTP-Honeytoken & Scanner-Hits",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dienst"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "Redis": {
+                        "color": "orange",
+                        "index": 0
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "id": 6,
+      "options": {
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        },
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT ts AS \"Zeit\", host(src_ip) AS \"IP\", COALESCE(country, '?') AS \"Land\", dst_port AS \"Port\", CASE WHEN dst_port = 6379 THEN 'Redis' ELSE 'TCP/' || dst_port::text END AS \"Dienst\", LEFT(REGEXP_REPLACE(COALESCE(payload_text, ''), E'[\\r\\n]+', ' ', 'g'), 120) AS \"Payload\" FROM tcp_payloads WHERE $__timeFilter(ts) ORDER BY ts DESC LIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "title": "Redis- & TCP-Payloads (Live)",
+      "type": "table"
+    }
+  ],
+  "preload": false,
+  "refresh": "",
+  "schemaVersion": 42,
+  "time": {
+    "from": "now-90d",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "5s",
+      "10s",
+      "30s",
+      "1m",
+      "5m",
+      "15m",
+      "30m",
+      "1h",
+      "2h",
+      "1d"
+    ]
+  },
+  "timezone": "browser",
+  "title": "GeoMap-Honeypot",
+  "uid": "adrvzrv",
+  "version": 1
+}

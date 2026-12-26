@@ -1,0 +1,367 @@
+{
+  "id": null,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Auth\" FROM auth_attempts WHERE $__timeFilter(ts)",
+          "refId": "A"
+        }
+      ],
+      "title": "Auth-Versuche (Zeitraum)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 2,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Befehle\" FROM ssh_commands WHERE $__timeFilter(ts)",
+          "refId": "A"
+        }
+      ],
+      "title": "SSH/Telnet Befehle",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "green",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "id": 3,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"HTTP\" FROM http_requests WHERE $__timeFilter(ts)",
+          "refId": "A"
+        }
+      ],
+      "title": "HTTP-Requests",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "red",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "id": 4,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(DISTINCT sha256) AS \"Unique Malware\" FROM malware_downloads WHERE sha256 IS NOT NULL AND sha256 <> ''",
+          "refId": "A"
+        }
+      ],
+      "title": "Einzigartige Malware-Hashes",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 65,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "id": 5,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT time_bucket AS time, metric, value FROM (  SELECT date_trunc('hour', ts) AS time_bucket, COALESCE(protocol, 'SSH') AS metric, count(*)::double precision AS value   FROM auth_attempts WHERE $__timeFilter(ts) GROUP BY 1, 2   UNION ALL   SELECT date_trunc('hour', ts), 'HTTP', count(*)::double precision FROM http_requests WHERE $__timeFilter(ts) GROUP BY 1   UNION ALL   SELECT date_trunc('hour', ts), 'Redis/TCP', count(*)::double precision FROM tcp_payloads WHERE $__timeFilter(ts) GROUP BY 1) t ORDER BY 1",
+          "refId": "A"
+        }
+      ],
+      "title": "Angriffe pro Stunde nach Protokoll",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "id": 6,
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(NULLIF(username, ''), '(leer)') AS \"Username\", count(*) AS \"Versuche\" FROM auth_attempts WHERE $__timeFilter(ts) GROUP BY 1 ORDER BY 2 DESC LIMIT 15",
+          "refId": "A"
+        }
+      ],
+      "title": "Top 15 Benutzernamen",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "id": 7,
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(NULLIF(password, ''), '(leer)') AS \"Passwort\", count(*) AS \"Versuche\" FROM auth_attempts WHERE $__timeFilter(ts) GROUP BY 1 ORDER BY 2 DESC LIMIT 15",
+          "refId": "A"
+        }
+      ],
+      "title": "Top 15 Passwoerter",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 14,
+        "x": 0,
+        "y": 21
+      },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(NULLIF(isp, ''), 'Unbekannt') AS \"ISP\", COALESCE(MAX(country), '?') AS \"Land\", count(DISTINCT src_ip) AS \"IPs\", count(*) AS \"Auth-Events\" FROM auth_attempts WHERE $__timeFilter(ts) GROUP BY 1 ORDER BY 4 DESC LIMIT 15",
+          "refId": "A"
+        }
+      ],
+      "title": "Top 15 Angreifer-ISPs (Abuse / DSA Intel)",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 10,
+        "x": 14,
+        "y": 21
+      },
+      "id": 9,
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(NULLIF(country, ''), '?') AS \"Land\", count(*) AS \"Events\" FROM auth_attempts WHERE $__timeFilter(ts) GROUP BY 1 ORDER BY 2 DESC LIMIT 12",
+          "refId": "A"
+        }
+      ],
+      "title": "Top 12 Angreifer-Laender",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "id": 10,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT MAX(ts) AS \"Zuletzt\", left(sha256, 20) || '...' AS \"SHA-256\", MAX(file_name) AS \"Dateiname\", MAX(file_size) AS \"Bytes\", count(*) AS \"Drops\", count(DISTINCT src_ip) AS \"Quell-IPs\", left(MAX(url), 90) AS \"Beispiel-URL\" FROM malware_downloads WHERE sha256 IS NOT NULL AND sha256 <> '' GROUP BY sha256 ORDER BY \"Drops\" DESC LIMIT 25",
+          "refId": "A"
+        }
+      ],
+      "title": "Malware-Samples (nach SHA-256 gruppiert)",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 40,
+  "tags": [
+    "bagofhoney",
+    "security",
+    "abuse"
+  ],
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timezone": "Europe/Berlin",
+  "title": "BagOfHoney — Deep Dive & Abuse Intel",
+  "uid": "bagofhoney-deep-dive",
+  "version": 1
+}

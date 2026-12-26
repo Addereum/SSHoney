@@ -1,0 +1,315 @@
+{
+  "id": null,
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "unit": "bytes"
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT pg_database_size(current_database()) AS \"DB-Groesse\"",
+          "refId": "A"
+        }
+      ],
+      "title": "Gesamt-DB-Groesse",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "thresholds": {
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 90
+              },
+              {
+                "color": "green",
+                "value": 98
+              }
+            ]
+          },
+          "unit": "percent"
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "id": 2,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT round(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 2) AS \"Hit-Rate\" FROM pg_stat_database WHERE datname = current_database()",
+          "refId": "A"
+        }
+      ],
+      "title": "Cache Hit-Rate",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "green",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "id": 3,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS \"Connections\" FROM pg_stat_activity WHERE datname = current_database()",
+          "refId": "A"
+        }
+      ],
+      "title": "Aktive Verbindungen",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "id": 4,
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT COALESCE(SUM(n_live_tup), 0) AS \"Zeilen\" FROM pg_stat_user_tables",
+          "refId": "A"
+        }
+      ],
+      "title": "Gesamtzeilen (Live Tuples)",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "bytes"
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "id": 5,
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT relname AS \"Tabelle\", pg_total_relation_size(relid) AS \"Groesse\" FROM pg_stat_user_tables ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Tabellen-Groesse (inkl. Indizes & TOAST)",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "orange",
+            "mode": "fixed"
+          }
+        }
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "id": 6,
+      "options": {
+        "orientation": "horizontal",
+        "showValue": "always"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT relname AS \"Tabelle\", n_dead_tup AS \"Dead Tuples\" FROM pg_stat_user_tables ORDER BY 2 DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Dead Tuples (Vacuum-Indikator)",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "id": 7,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT relname AS \"Tabelle\", pg_size_pretty(pg_total_relation_size(relid)) AS \"Gesamt\", pg_size_pretty(pg_table_size(relid)) AS \"Daten\", pg_size_pretty(pg_indexes_size(relid)) AS \"Indizes\", n_live_tup AS \"Live-Zeilen\", n_dead_tup AS \"Dead Tuples\", COALESCE(last_vacuum, last_autovacuum) AS \"Letztes Vacuum\", COALESCE(last_analyze, last_autoanalyze) AS \"Letztes Analyze\" FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC",
+          "refId": "A"
+        }
+      ],
+      "title": "Tabellen-Details & Vacuum-Status",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "bagofhoney-postgres"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 22
+      },
+      "id": 8,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "bagofhoney-postgres"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT pid AS \"PID\", usename AS \"User\", COALESCE(host(client_addr), 'local') AS \"Client\", COALESCE(state, '?') AS \"Status\", COALESCE(wait_event_type, '-') AS \"Wait\", left(regexp_replace(COALESCE(query, ''), E'[\\r\\n\\t]+', ' ', 'g'), 110) AS \"Query\" FROM pg_stat_activity WHERE datname = current_database() ORDER BY state, pid",
+          "refId": "A"
+        }
+      ],
+      "title": "Aktive DB-Verbindungen",
+      "type": "table"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 40,
+  "tags": [
+    "bagofhoney",
+    "postgres",
+    "storage"
+  ],
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timezone": "Europe/Berlin",
+  "title": "BagOfHoney — PostgreSQL Health & Storage",
+  "uid": "bagofhoney-postgres-health",
+  "version": 1
+}

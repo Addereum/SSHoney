@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: bagofhoney
+    static_configs:
+      - targets: ['honeypot:9100']
