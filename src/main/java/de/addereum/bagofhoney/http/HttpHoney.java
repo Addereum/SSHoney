@@ -88,12 +88,12 @@ public class HttpHoney {
 
         dbLogger.logHttp(ip, port, method, path, query, ua, body);
 
-        String response = route(path, method);
-        byte[] resp = response.getBytes(StandardCharsets.UTF_8);
+        Response response = route(path, method);
+        byte[] resp = response.body.getBytes(StandardCharsets.UTF_8);
         try {
-            ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            ex.getResponseHeaders().set("Content-Type", response.contentType);
             ex.getResponseHeaders().set("Server", "nginx/1.18.0 (Ubuntu)");
-            ex.sendResponseHeaders(200, resp.length);
+            ex.sendResponseHeaders(response.status, resp.length);
             try (OutputStream os = ex.getResponseBody()) {
                 os.write(resp);
             }
@@ -103,39 +103,80 @@ public class HttpHoney {
         }
     }
 
-    private String route(String path, String method) {
+    static final class Response {
+        final int status;
+        final String contentType;
+        final String body;
+        Response(int status, String contentType, String body) {
+            this.status = status;
+            this.contentType = contentType;
+            this.body = body;
+        }
+    }
+
+    /** Package-private for unit testing. */
+    Response route(String path, String method) {
         String p = path.toLowerCase();
 
-        if (p.contains("wp-login") || p.contains("/login") || p.contains("sign-in") || p.contains("admin")) {
-            return loginPage(path);
+        if (p.contains("wp-login") || p.contains("/login") || p.contains("sign-in") || p.contains("admin")
+                || p.contains("/phpmyadmin") || p.contains("/pma")) {
+            return new Response(200, "text/html; charset=utf-8", loginPage(path));
         }
-        if (p.endsWith("/.env")) {
-            return "APP_KEY=base64:R4nd0mV4lu3F0rL4rv4v31Pr0j3ct\n"
-                 + "APP_ENV=production\n"
-                 + "DB_HOST=127.0.0.1\nDB_DATABASE=app_prod\nDB_USERNAME=app_user\nDB_PASSWORD=Pr0d-Sup3rS3cret!\n"
-                 + "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"
-                 + "STRIPE_SECRET_KEY=sk_live_51MxgFakeKey0000111\n";
+        if (p.endsWith("/.env") || p.endsWith("/.env.bak") || p.endsWith("/.env.production")) {
+            return new Response(200, "text/plain; charset=utf-8",
+                    "APP_NAME=InternalPortal\n"
+                  + "APP_KEY=base64:R4nd0mV4lu3F0rL4rv4v31Pr0j3ct\n"
+                  + "APP_ENV=production\nAPP_DEBUG=true\n"
+                  + "DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=app_prod\nDB_USERNAME=app_user\nDB_PASSWORD=Pr0d-Sup3rS3cret!\n"
+                  + "REDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n"
+                  + "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\nAWS_SECRET_ACCESS_KEY=EXAMPLE_HONEYPOT_SECRET_KEY_000000\n"
+                  + "MAIL_HOST=smtp.internal.local\nMAIL_USERNAME=noreply@internal.local\nMAIL_PASSWORD=MailS3cret2026!\n");
+        }
+        if (p.endsWith("/.git/config")) {
+            return new Response(200, "text/plain; charset=utf-8",
+                    "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+                  + "[remote \"origin\"]\n\turl = git@git.internal.local:devops/prod-portal.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+                  + "[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n");
+        }
+        if (p.endsWith("/.git/head")) {
+            return new Response(200, "text/plain; charset=utf-8", "ref: refs/heads/main\n");
+        }
+        if (p.contains("wp-config.php") || p.endsWith("/config.php.bak")) {
+            return new Response(200, "text/plain; charset=utf-8",
+                    "<?php\ndefine('DB_NAME', 'wp_prod');\ndefine('DB_USER', 'wp_admin');\n"
+                  + "define('DB_PASSWORD', 'WpPr0d#2026!');\ndefine('DB_HOST', '127.0.0.1');\n");
+        }
+        if (p.endsWith("/phpinfo.php") || p.endsWith("/info.php")) {
+            return new Response(200, "text/html; charset=utf-8",
+                    "<!DOCTYPE html><html><head><title>PHP 8.1.27 - phpinfo()</title></head><body>"
+                  + "<h1>PHP Version 8.1.27</h1><table><tr><td>System</td><td>Linux k8s-worker-5 5.4.0-104-generic x86_64</td></tr>"
+                  + "<tr><td>DOCUMENT_ROOT</td><td>/var/www/html</td></tr></table></body></html>\n");
+        }
+        if (p.endsWith("/xmlrpc.php")) {
+            return new Response(200, "text/xml; charset=utf-8",
+                    "XML-RPC server accepts POST requests only.\n");
+        }
+        if (p.equals("/robots.txt")) {
+            return new Response(200, "text/plain; charset=utf-8",
+                    "User-agent: *\nDisallow: /admin\nDisallow: /backup/\nDisallow: /actuator/\nDisallow: /.env\n");
         }
         if (p.contains("/actuator")) {
             if (p.endsWith("/actuator/env")) {
-                return "{\"activeProfiles\":[\"prod\"],\"propertySources\":[{"
-                     + "\"name\":\"systemProperties\",\"properties\":{\"DB_PASSWORD\":{\"value\":\"Pr0d-Sup3rS3cret!\"},"
-                     + "\"AWS_SECRET_ACCESS_KEY\":{\"value\":\"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\"}}}]}";
+                return new Response(200, "application/json; charset=utf-8",
+                        "{\"activeProfiles\":[\"prod\"],\"propertySources\":[{"
+                      + "\"name\":\"systemProperties\",\"properties\":{\"DB_PASSWORD\":{\"value\":\"Pr0d-Sup3rS3cret!\"},"
+                      + "\"AWS_SECRET_ACCESS_KEY\":{\"value\":\"EXAMPLE_HONEYPOT_SECRET_KEY_000000\"}}}]}");
             }
-            return "{\"_links\":{\"self\":{\"href\":\"http://localhost/actuator\"},"
-                 + "\"env\":{\"href\":\"http://localhost/actuator/env\"},"
-                 + "\"heapdump\":{\"href\":\"http://localhost/actuator/heapdump\"}}}";
-        }
-        if (p.contains("/phpmyadmin") || p.contains("/pma")) {
-            return loginPage(path);
-        }
-        if (p.contains(".git")) {
-            return "404 page not found\n";
+            return new Response(200, "application/json; charset=utf-8",
+                    "{\"_links\":{\"self\":{\"href\":\"http://localhost/actuator\"},"
+                  + "\"env\":{\"href\":\"http://localhost/actuator/env\"},"
+                  + "\"heapdump\":{\"href\":\"http://localhost/actuator/heapdump\"}}}");
         }
         if (p.equals("/") || p.equals("/index.html")) {
-            return indexPage();
+            return new Response(200, "text/html; charset=utf-8", indexPage());
         }
-        return "<html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1><hr>nginx/1.18.0 (Ubuntu)</body></html>\n";
+        return new Response(404, "text/html; charset=utf-8",
+                "<html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1><hr>nginx/1.18.0 (Ubuntu)</body></html>\n");
     }
 
     private String indexPage() {
