@@ -1,0 +1,12 @@
+[Unit]
+Description=BagOfHoney ntfy command bot
+After=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/ntfy/bagofhoney-ntfy-bot.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
