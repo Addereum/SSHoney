@@ -4,9 +4,11 @@ import json
 import os
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 
 NTFY_URL = "http://127.0.0.1:8098/honeypot"
+NTFY_COMMAND_URL = os.environ.get("NTFY_COMMAND_URL", "").rstrip("/")
 STATE_FILE = "/opt/ntfy/alerts-state.json"
 
 HONEYTOKEN_PATHS = (
@@ -91,6 +93,93 @@ def push(title: str, body: str, priority: str = "default", tags: str = "honey_po
         r.read()
 
 
+def poll_commands(last_id):
+    if not NTFY_COMMAND_URL:
+        return [], last_id
+    params = {"poll": "1", "since": last_id or "latest"}
+    req = urllib.request.Request(
+        NTFY_COMMAND_URL + "/json?" + urllib.parse.urlencode(params),
+        headers={"Accept": "application/x-ndjson"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            lines = response.read(1024 * 1024).decode("utf-8").splitlines()
+    except Exception:
+        # A command-channel outage must not suppress the regular alert scan.
+        print("Command topic temporarily unavailable")
+        return [], last_id
+
+    messages = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("event") != "message":
+            continue
+        messages.append((event.get("id"), event.get("message", "")))
+    return messages, last_id
+
+
+def status_text(state):
+    last_scan = state.get("last_scan_at")
+    last_scan_text = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(last_scan)) if last_scan else "noch kein erfolgreicher Scan"
+    pending = state.get("pending_digest") or empty_digest()
+    return (
+        "BagOfHoney-Status\n"
+        f"Benachrichtigungen: {'AN' if state.get('notifications_enabled', True) else 'AUS'}\n"
+        f"Sammelzusammenfassung: {'AN' if state.get('digest_enabled', True) else 'AUS'}\n"
+        f"Wartende Ereignisse: {digest_count(pending)}\n"
+        f"Letzter erfolgreicher Scan: {last_scan_text}"
+    )
+
+
+def handle_command(command, state, now):
+    command = " ".join(command.strip().lower().split())
+    notifications_enabled = bool(state.get("notifications_enabled", True))
+    digest_enabled = bool(state.get("digest_enabled", True))
+
+    if command == "/status":
+        return status_text(state)
+    if command == "/help":
+        return "Befehle: /status, /alerts on|off, /digest on|off, /help"
+    if command in ("/alerts on", "/notifications on"):
+        state["notifications_enabled"] = True
+        state["pending_digest"] = empty_digest()
+        state["digest_window_started_at"] = now
+        return "Benachrichtigungen sind AN. Der Sammelzeitraum beginnt jetzt neu."
+    if command in ("/alerts off", "/notifications off"):
+        state["notifications_enabled"] = False
+        state["pending_digest"] = empty_digest()
+        state["digest_window_started_at"] = now
+        return "Benachrichtigungen sind AUS. Erkennung und Datenaufzeichnung laufen weiter."
+    if command == "/digest on":
+        state["digest_enabled"] = True
+        state["pending_digest"] = empty_digest()
+        state["digest_window_started_at"] = now
+        return "Sammelzusammenfassungen sind AN. Der Sammelzeitraum beginnt jetzt neu."
+    if command == "/digest off":
+        state["digest_enabled"] = False
+        state["pending_digest"] = empty_digest()
+        state["digest_window_started_at"] = now
+        return "Sammelzusammenfassungen sind AUS. Erkennung und Datenaufzeichnung laufen weiter."
+    if command.startswith("/"):
+        return "Unbekannter Befehl. Verfügbar: /status, /alerts on|off, /digest on|off, /help"
+    return None
+
+
+def process_commands(state, now):
+    messages, _last_id = poll_commands(state.get("last_command_id"))
+    for command_id, command in messages:
+        if command_id:
+            state["last_command_id"] = command_id
+        reply = handle_command(command, state, now)
+        save_state(state)
+        if reply:
+            push("BagOfHoney-Befehl", reply, priority="low", tags="speech_balloon")
+    save_state(state)
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
@@ -108,6 +197,11 @@ def save_state(state):
 def main():
     now = int(time.time())
     state = load_state()
+    state.setdefault("notifications_enabled", True)
+    state.setdefault("digest_enabled", True)
+    state.setdefault("pending_digest", empty_digest())
+    state.setdefault("digest_window_started_at", now)
+    process_commands(state, now)
 
     if not state.get("initialized"):
         mal_rows = psql("SELECT DISTINCT sha256 FROM malware_downloads WHERE sha256 IS NOT NULL AND sha256 <> '';")
@@ -119,17 +213,21 @@ def main():
             "last_http_id": int(max_http),
             "http_cooldowns": {},
             "burst_cooldowns": {},
-            "pending_digest": empty_digest(),
-            "digest_window_started_at": now,
+            "pending_digest": state.get("pending_digest", empty_digest()),
+            "digest_window_started_at": state.get("digest_window_started_at", now),
+            "notifications_enabled": state.get("notifications_enabled", True),
+            "digest_enabled": state.get("digest_enabled", True),
+            "last_command_id": state.get("last_command_id"),
         }
         save_state(state)
-        push(
-            "Honeypot-Alerts scharfgeschaltet",
-            f"Watcher aktiv (alle 2 Min).\nBaseline: {len(seen_sha)} bekannte Malware-Hashes, HTTP-ID #{max_http}.\nAlarme bei: neuer Malware, Honeytoken-Treffern & Bursts >=500/15m.",
-            priority="default",
-            tags="shield,white_check_mark",
-            click="http://map.edge.internal/",
-        )
+        if state["notifications_enabled"]:
+            push(
+                "Honeypot-Alerts scharfgeschaltet",
+                f"Watcher aktiv (alle 2 Min).\nBaseline: {len(seen_sha)} bekannte Malware-Hashes, HTTP-ID #{max_http}.\nAlarme bei: neuer Malware, Honeytoken-Treffern & Bursts >=500/15m.",
+                priority="default",
+                tags="shield,white_check_mark",
+                click="http://map.edge.internal/",
+            )
         print(f"Initialized baseline: {len(seen_sha)} hashes, last_http_id={max_http}")
         return
 
@@ -156,11 +254,12 @@ def main():
         sha, ip, cc, fname, url, fsize = r[0], r[1], r[2], r[3], r[4], r[5]
         if sha not in seen_sha:
             seen_sha.add(sha)
-            add_digest_event(
-                pending,
-                "malware",
-                f"{ip} ({cc or '-'}) — {fname or url or 'Datei'} — {fsize} B — SHA256 {sha[:12]}",
-            )
+            if state["notifications_enabled"] and state["digest_enabled"]:
+                add_digest_event(
+                    pending,
+                    "malware",
+                    f"{ip} ({cc or '-'}) — {fname or url or 'Datei'} — {fsize} B — SHA256 {sha[:12]}",
+                )
 
     http_rows = psql(
         f"""
@@ -186,11 +285,12 @@ def main():
                 hits_by_ip.setdefault((ip, cc, ua), []).append(f"{method} {path}")
 
     for (ip, cc, _ua), reqs in hits_by_ip.items():
-        add_digest_event(
-            pending,
-            "http",
-            f"{ip} ({cc or '-'}) — {', '.join(reqs[:6])}",
-        )
+        if state["notifications_enabled"] and state["digest_enabled"]:
+            add_digest_event(
+                pending,
+                "http",
+                f"{ip} ({cc or '-'}) — {', '.join(reqs[:6])}",
+            )
 
     burst_rows = psql(
         """
@@ -209,7 +309,8 @@ def main():
         ip, cc, cnt = r[0], r[1], int(r[2])
         if ip not in burst_cd:
             burst_cd[ip] = now
-            add_digest_event(pending, "bursts", f"{ip} ({cc or '-'}) — {cnt} Ereignisse/15 Min")
+            if state["notifications_enabled"] and state["digest_enabled"]:
+                add_digest_event(pending, "bursts", f"{ip} ({cc or '-'}) — {cnt} Ereignisse/15 Min")
 
     state["seen_sha256"] = sorted(seen_sha)
     state["last_http_id"] = last_http_id
@@ -217,10 +318,11 @@ def main():
     state["burst_cooldowns"] = burst_cd
     state["pending_digest"] = pending
     state["digest_window_started_at"] = digest_window_started_at
+    state["last_scan_at"] = now
     save_state(state)
 
     if now - digest_window_started_at >= DIGEST_INTERVAL:
-        if digest_count(pending):
+        if state["notifications_enabled"] and state["digest_enabled"] and digest_count(pending):
             push(
                 "BagOfHoney – Sammelstatus (30 Min)",
                 format_digest(pending),

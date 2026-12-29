@@ -45,6 +45,19 @@ You can receive push notifications to your Discord or Telegram.
 3. **Telegram**: point `HONEY_WEBHOOK_URL` at the Telegram Bot API sendMessage URL (`https://api.telegram.org/bot<TOKEN>/sendMessage`) and set `HONEY_TELEGRAM_CHAT_ID` — the format is detected automatically.
 Alerts are batched (default 3 minutes) to prevent spam and rate-limits.
 
+### 📲 Self-hosted ntfy watcher commands
+
+The optional server-side watcher in `scripts/bagofhoney-alerts.py` sends one event digest per 30-minute window and polls a separate ntfy control topic on the existing two-minute timer. Configure `NTFY_COMMAND_URL` in the root-only `/opt/ntfy/bagofhoney-alerts.env` file, using a long, randomly generated topic name on the same ntfy server. Do not reuse the normal alert topic and do not commit the control topic value; anyone who knows it can change notification settings.
+
+Add that control topic in the ntfy phone app and publish one of these messages from its message bar:
+
+- `/status` — report watcher and notification state; reply is sent to the normal `honeypot` topic.
+- `/alerts on` or `/alerts off` — enable or mute automated event notifications.
+- `/digest on` or `/digest off` — enable or mute the 30-minute event digest.
+- `/help` — list commands.
+
+The watcher polls commands every two minutes. Muting does not stop event scanning or database checkpoints; events that occur while muted are not queued for later delivery. Explicit command replies are still sent to the normal alert topic.
+
 ### ⚙️ Tuning & Hardening (Environment Variables)
 | Variable | Default | Description |
 |---|---|---|

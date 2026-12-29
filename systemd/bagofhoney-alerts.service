@@ -1,0 +1,8 @@
+[Unit]
+Description=BagOfHoney alert digest and ntfy command watcher
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/ntfy/bagofhoney-alerts.env
+ExecStart=/usr/bin/python3 /opt/ntfy/bagofhoney-alerts.py
