@@ -49,14 +49,14 @@ Alerts are batched (default 3 minutes) to prevent spam and rate-limits.
 
 The optional server-side watcher in `scripts/bagofhoney-alerts.py` sends one event digest per 30-minute window and polls a separate ntfy control topic on the existing two-minute timer. Configure `NTFY_COMMAND_URL` in the root-only `/opt/ntfy/bagofhoney-alerts.env` file, using a long, randomly generated topic name on the same ntfy server. Do not reuse the normal alert topic and do not commit the control topic value; anyone who knows it can change notification settings.
 
-Add that control topic in the ntfy phone app and publish one of these messages from its message bar:
+Add that control topic in the ntfy phone app and publish these messages from its message bar:
 
-- `/status` — report watcher and notification state; reply is sent to the normal `honeypot` topic.
+- `/status` — report watcher and notification state; this also works directly in the normal `honeypot` topic. Replies are rate-limited to one per five minutes.
 - `/alerts on` or `/alerts off` — enable or mute automated event notifications.
 - `/digest on` or `/digest off` — enable or mute the 30-minute event digest.
 - `/help` — list commands.
 
-The watcher polls commands every two minutes. Muting does not stop event scanning or database checkpoints; events that occur while muted are not queued for later delivery. Explicit command replies are still sent to the normal alert topic.
+The watcher polls commands every two minutes. State-changing commands are accepted only on the private control topic, not on the normal alert topic. Muting does not stop event scanning or database checkpoints; events that occur while muted are not queued for later delivery. Explicit command replies are sent to the normal alert topic.
 
 ### ⚙️ Tuning & Hardening (Environment Variables)
 | Variable | Default | Description |

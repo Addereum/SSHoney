@@ -93,12 +93,12 @@ def push(title: str, body: str, priority: str = "default", tags: str = "honey_po
         r.read()
 
 
-def poll_commands(last_id):
-    if not NTFY_COMMAND_URL:
+def poll_topic_messages(topic_url, last_id):
+    if not topic_url:
         return [], last_id
     params = {"poll": "1", "since": last_id or "latest"}
     req = urllib.request.Request(
-        NTFY_COMMAND_URL + "/json?" + urllib.parse.urlencode(params),
+        topic_url.rstrip("/") + "/json?" + urllib.parse.urlencode(params),
         headers={"Accept": "application/x-ndjson"},
     )
     try:
@@ -119,6 +119,10 @@ def poll_commands(last_id):
             continue
         messages.append((event.get("id"), event.get("message", "")))
     return messages, last_id
+
+
+def poll_commands(last_id):
+    return poll_topic_messages(NTFY_COMMAND_URL, last_id)
 
 
 def status_text(state):
@@ -180,6 +184,22 @@ def process_commands(state, now):
     save_state(state)
 
 
+def process_public_status_requests(state, now):
+    messages, _last_id = poll_topic_messages(NTFY_URL, state.get("last_honeypot_status_id"))
+    if not messages:
+        return
+    newest_id = messages[-1][0]
+    if newest_id:
+        state["last_honeypot_status_id"] = newest_id
+    requested = any(" ".join(message.strip().lower().split()) == "/status" for _, message in messages)
+    last_reply = int(state.get("last_public_status_reply_at", 0))
+    save_state(state)
+    if requested and now - last_reply >= 300:
+        state["last_public_status_reply_at"] = now
+        save_state(state)
+        push("BagOfHoney-Status", status_text(state), priority="low", tags="information_source")
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
@@ -202,6 +222,7 @@ def main():
     state.setdefault("pending_digest", empty_digest())
     state.setdefault("digest_window_started_at", now)
     process_commands(state, now)
+    process_public_status_requests(state, now)
 
     if not state.get("initialized"):
         mal_rows = psql("SELECT DISTINCT sha256 FROM malware_downloads WHERE sha256 IS NOT NULL AND sha256 <> '';")
