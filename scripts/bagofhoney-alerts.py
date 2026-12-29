@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""
-BagOfHoney -> ntfy Smart Alert Watcher
-Runs every 2 minutes via systemd timer. Zero spam:
-1. New unique Malware SHA-256 (high priority)
-2. HTTP Honeytoken hits (/.env, /.git/config, /phpinfo.php, ...) (30m cooldown/IP+path)
-3. Auth Burst >= 500 events in 15 min from a single IP (6h cooldown/IP)
-"""
+"""Collect BagOfHoney alerts and publish one ntfy digest per 30-minute window."""
 import json
 import os
 import subprocess
@@ -21,6 +15,55 @@ HONEYTOKEN_PATHS = (
     "/wp-config.php.bak", "/phpinfo.php", "/xmlrpc.php",
     "/actuator/env",
 )
+DIGEST_INTERVAL = 1800
+MAX_SAMPLES_PER_CATEGORY = 4
+
+
+def empty_digest():
+    return {
+        "malware": {"count": 0, "samples": []},
+        "http": {"count": 0, "samples": []},
+        "bursts": {"count": 0, "samples": []},
+    }
+
+
+def single_line(value, limit=140):
+    value = " ".join(str(value or "-").split())
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def add_digest_event(digest, category, sample):
+    bucket = digest.setdefault(category, {"count": 0, "samples": []})
+    bucket["count"] = int(bucket.get("count", 0)) + 1
+    samples = bucket.setdefault("samples", [])
+    if len(samples) < MAX_SAMPLES_PER_CATEGORY:
+        samples.append(single_line(sample))
+
+
+def digest_count(digest):
+    return sum(int(bucket.get("count", 0)) for bucket in digest.values())
+
+
+def format_digest(digest):
+    labels = {
+        "malware": "Neue Malware",
+        "http": "HTTP-Honeytoken-Treffer",
+        "bursts": "Authentifizierungs-Bursts",
+    }
+    total = digest_count(digest)
+    lines = [f"{total} neue Ereignisse im letzten Sammelzeitraum."]
+    for category, label in labels.items():
+        bucket = digest.get(category, {})
+        count = int(bucket.get("count", 0))
+        if not count:
+            continue
+        lines.append(f"{label}: {count}")
+        for sample in bucket.get("samples", []):
+            lines.append(f"  • {sample}")
+        omitted = count - len(bucket.get("samples", []))
+        if omitted > 0:
+            lines.append(f"  • plus {omitted} weitere")
+    return "\n".join(lines)
 
 
 def psql(sql: str):
@@ -76,6 +119,8 @@ def main():
             "last_http_id": int(max_http),
             "http_cooldowns": {},
             "burst_cooldowns": {},
+            "pending_digest": empty_digest(),
+            "digest_window_started_at": now,
         }
         save_state(state)
         push(
@@ -90,6 +135,8 @@ def main():
 
     seen_sha = set(state.get("seen_sha256", []))
     last_http_id = int(state.get("last_http_id", 0))
+    pending = state.get("pending_digest") or empty_digest()
+    digest_window_started_at = int(state.get("digest_window_started_at", now))
     http_cd = {k: v for k, v in state.get("http_cooldowns", {}).items() if now - v < 1800}
     burst_cd = {k: v for k, v in state.get("burst_cooldowns", {}).items() if now - v < 21600}
 
@@ -109,12 +156,10 @@ def main():
         sha, ip, cc, fname, url, fsize = r[0], r[1], r[2], r[3], r[4], r[5]
         if sha not in seen_sha:
             seen_sha.add(sha)
-            push(
-                f"Neue Malware gedroppt ({cc})",
-                f"IP: {ip} ({cc})\nDatei: {fname or url}\nGroesse: {fsize} B\nSHA256: {sha[:24]}...",
-                priority="high",
-                tags="biohazard,rotating_light",
-                click="http://map.edge.internal/",
+            add_digest_event(
+                pending,
+                "malware",
+                f"{ip} ({cc or '-'}) — {fname or url or 'Datei'} — {fsize} B — SHA256 {sha[:12]}",
             )
 
     http_rows = psql(
@@ -140,13 +185,11 @@ def main():
                 http_cd[key] = now
                 hits_by_ip.setdefault((ip, cc, ua), []).append(f"{method} {path}")
 
-    for (ip, cc, ua), reqs in hits_by_ip.items():
-        push(
-            f"HTTP-Honeytoken Treffer ({cc})",
-            "IP: " + ip + " (" + cc + ")\nPfade: " + ", ".join(reqs[:6]) + "\nUA: " + (ua or "-"),
-            priority="default",
-            tags="honey_pot,eyes",
-            click="http://grafana.edge.internal/d/adrvzrv/geomap-honeypot",
+    for (ip, cc, _ua), reqs in hits_by_ip.items():
+        add_digest_event(
+            pending,
+            "http",
+            f"{ip} ({cc or '-'}) — {', '.join(reqs[:6])}",
         )
 
     burst_rows = psql(
@@ -166,19 +209,28 @@ def main():
         ip, cc, cnt = r[0], r[1], int(r[2])
         if ip not in burst_cd:
             burst_cd[ip] = now
-            push(
-                f"Burst-Alarm: {cnt} Auth-Events/15m",
-                f"IP: {ip} ({cc})\nEvents (15 Min): {cnt}\nTipp: Angreifer-Akte auf map.edge.internal pruefen.",
-                priority="high",
-                tags="fire,warning",
-                click="http://map.edge.internal/",
-            )
+            add_digest_event(pending, "bursts", f"{ip} ({cc or '-'}) — {cnt} Ereignisse/15 Min")
 
     state["seen_sha256"] = sorted(seen_sha)
     state["last_http_id"] = last_http_id
     state["http_cooldowns"] = http_cd
     state["burst_cooldowns"] = burst_cd
+    state["pending_digest"] = pending
+    state["digest_window_started_at"] = digest_window_started_at
     save_state(state)
+
+    if now - digest_window_started_at >= DIGEST_INTERVAL:
+        if digest_count(pending):
+            push(
+                "BagOfHoney – Sammelstatus (30 Min)",
+                format_digest(pending),
+                priority="default",
+                tags="honey_pot,bar_chart",
+                click="http://map.edge.internal/",
+            )
+            state["pending_digest"] = empty_digest()
+        state["digest_window_started_at"] = now
+        save_state(state)
 
 
 if __name__ == "__main__":
