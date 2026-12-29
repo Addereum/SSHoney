@@ -1,0 +1,15 @@
+[Unit]
+Description=Start BagOfHoney services after Docker, WireGuard, and Tailscale are ready
+Requires=docker.service tailscaled.service wg-quick@wg0.service
+After=docker.service tailscaled.service wg-quick@wg0.service network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=180s
+ExecStartPre=/usr/bin/tailscale wait --timeout=120s
+ExecStart=/usr/bin/docker compose -f /opt/bagofhoney/docker-compose.yml up -d --no-recreate
+ExecStart=/usr/bin/docker compose -f /opt/headscale/docker-compose.yml up -d --no-recreate
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
